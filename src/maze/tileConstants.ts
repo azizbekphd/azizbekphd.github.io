@@ -1,5 +1,6 @@
 import type { PortalTile } from './types';
 
+export const TILE_VOID = -1;
 export const TILE_FLOOR = 0;
 export const TILE_WALL = 1;
 export const TILE_TRAP = 6;

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { MazeDescriptor } from '../maze/types';
 import { mazeFromPath, resolveFailDestination, resolvePortalDestination } from '../maze/routing';
 import { markDuration, updateRuntimeStats } from '../utils/perf';
+import { createBallStudioEnv } from './ballStudioEnv';
 import { BoardSlot } from './BoardSlot';
 import {
   BALL_RADIUS,
@@ -32,7 +33,9 @@ import {
 } from './transition';
 import {
   computeTrapDoorProgress,
+  computeTrapRingAngle,
   computeTrapRingPulse,
+  computeTrapWarning,
   updateTrapPhysicsOpen,
 } from './trapTiming';
 
@@ -60,6 +63,7 @@ export class MazeEngine {
 
   private readonly ballMesh: THREE.Mesh;
   private readonly ballMaterial: THREE.MeshStandardMaterial;
+  private readonly ballEnvRenderTarget: THREE.WebGLRenderTarget;
 
   private activeSlot: BoardSlot;
   private nextSlot: BoardSlot;
@@ -157,11 +161,53 @@ export class MazeEngine {
 
     this.scene.add(ambientLight, this.dirLight, this.dirLight.target);
 
+    this.ballEnvRenderTarget = createBallStudioEnv(this.renderer);
     this.ballMaterial = new THREE.MeshStandardMaterial({
-      color: '#eeeeee',
-      metalness: 0.9,
-      roughness: 0.2,
+      color: '#cfd6e0',
+      metalness: 0.93,
+      roughness: 0.14,
+      envMap: this.ballEnvRenderTarget.texture,
+      envMapIntensity: 1.0,
     });
+    this.ballMaterial.customProgramCacheKey = () => 'maze-chrome-ball';
+    this.ballMaterial.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vBallLocalDir;')
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vBallLocalDir = normalize( position );`,
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vBallLocalDir;')
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          vec3 ballDir = normalize( vBallLocalDir );
+          float minAxis = min( abs( ballDir.x ), min( abs( ballDir.y ), abs( ballDir.z ) ) );
+          float grooveFw = clamp( fwidth( minAxis ) * 0.85, 0.008, 0.018 );
+          float ballGroove = 1.0 - smoothstep( 0.011, 0.011 + grooveFw, minAxis );
+          diffuseColor.rgb *= mix( 1.0, 0.65, ballGroove );`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+          float microGrain =
+            sin( ballDir.x * 48.0 + ballDir.y * 48.0 + ballDir.z * 48.0 ) * 0.012 +
+            sin( ballDir.x * 110.0 - ballDir.z * 95.0 ) * 0.008;
+          roughnessFactor = clamp( mix( roughnessFactor + microGrain, 0.45, ballGroove ), 0.08, 0.85 );`,
+        )
+        .replace(
+          '#include <aomap_fragment>',
+          `#include <aomap_fragment>
+          float grooveCavity = mix( 1.0, 0.58, ballGroove );
+          reflectedLight.indirectSpecular *= grooveCavity;
+          reflectedLight.directSpecular *= mix( 1.0, 0.65, ballGroove );
+          reflectedLight.indirectDiffuse *= grooveCavity;
+          reflectedLight.directDiffuse *= grooveCavity;`,
+        );
+    };
     this.ballMesh = new THREE.Mesh(this.geometries.ballSphere, this.ballMaterial);
     this.ballMesh.castShadow = true;
     this.ballMesh.receiveShadow = true;
@@ -219,6 +265,10 @@ export class MazeEngine {
     // (shader linking + programInfoLog) before frame 1 for both opaque and transparent states.
     this.activeSlot.setOpacityAndReveal(1.0, false);
     this.nextSlot.setOpacityAndReveal(1.0, false);
+    this.activeSlot.setBallKinematics(0, 0, 1.0, 1.0);
+    this.activeSlot.seedTrailWarmup();
+    this.activeSlot.triggerImpact(0, 0, 0.6);
+    this.nextSlot.setBallKinematics(0, 0, 0.0, 0.0);
     this.postFx.render(this.scene, this.camera, 0.0, 0.0);
 
     this.activeSlot.setOpacityAndReveal(0.5, true, 0, 0, 5);
@@ -226,6 +276,10 @@ export class MazeEngine {
     this.postFx.render(this.scene, this.camera, 0.5, 0.1);
 
     this.ballMesh.visible = this.isReady;
+    this.activeSlot.clearImpact();
+    this.nextSlot.clearImpact();
+    this.activeSlot.clearTrail();
+    this.nextSlot.clearTrail();
     this.activeSlot.setOpacityAndReveal(1.0, false);
     this.nextSlot.setOpacityAndReveal(1.0, false);
     this.nextSlot.hide();
@@ -249,6 +303,13 @@ export class MazeEngine {
     this.physics.resetAt(sx, sy, sz);
     this.ballMesh.position.set(sx, sy, sz);
     this.ballMesh.quaternion.set(0, 0, 0, 1);
+    this.activeSlot.clearImpact();
+    this.nextSlot.clearImpact();
+    this.activeSlot.clearTrail();
+    this.nextSlot.clearTrail();
+    const readyFactor = this.isReady ? 1.0 : 0.0;
+    this.activeSlot.setBallKinematics(sx, sz, readyFactor, readyFactor);
+    this.nextSlot.setBallKinematics(0, 0, 0, 0);
 
     this.nextSlot.hide();
     this.nextDescriptor = null;
@@ -339,6 +400,10 @@ export class MazeEngine {
 
     this.physics.shiftPosition(-this.nextOffsetX, DROP_DISTANCE, -this.nextOffsetZ);
     this.ballMesh.position.set(this.physics.x, this.physics.y, this.physics.z);
+    oldSlot.clearImpact();
+    oldSlot.clearTrail();
+    newActiveSlot.clearTrail();
+    newActiveSlot.triggerImpact(this.physics.x, this.physics.z, 1.0);
 
     this.activeDescriptor = this.nextDescriptor;
     this.nextDescriptor = null;
@@ -380,10 +445,26 @@ export class MazeEngine {
     const trapProgress = computeTrapDoorProgress(this.elapsedTime);
     this.trapPhysicsOpen = updateTrapPhysicsOpen(trapProgress, this.trapPhysicsOpen);
     const trapPulse = computeTrapRingPulse(this.elapsedTime);
+    const trapWarning = computeTrapWarning(this.elapsedTime);
+    const trapAngle = computeTrapRingAngle(this.elapsedTime);
 
-    this.activeSlot.setTrapTiming(trapProgress, trapPulse);
+    this.activeSlot.setAnimationUniforms(
+      trapProgress,
+      trapPulse,
+      trapWarning,
+      trapAngle,
+      this.elapsedTime,
+    );
+    this.activeSlot.stepImpact(dt);
     if (this.nextDescriptor) {
-      this.nextSlot.setTrapTiming(trapProgress, trapPulse);
+      this.nextSlot.setAnimationUniforms(
+        trapProgress,
+        trapPulse,
+        trapWarning,
+        trapAngle,
+        this.elapsedTime,
+      );
+      this.nextSlot.stepImpact(dt);
     }
 
     const controlsEnabled = this.isReady && this.transitionPhase === 'idle';
@@ -404,6 +485,19 @@ export class MazeEngine {
       transitionTargetZ: this.transitionTargetZ,
     });
     const physMs = performance.now() - physStart;
+
+    const hadWallImpact = this.transitionPhase === 'idle' && this.physics.lastImpactSpeed > 0.8;
+    if (this.transitionPhase === 'idle' && this.physics.lastImpactSpeed > 2.1) {
+      const impactStrength = Math.max(
+        0.12,
+        Math.min(0.85, (this.physics.lastImpactSpeed - 2.0) / 8.5),
+      );
+      this.activeSlot.triggerImpact(
+        this.physics.lastImpactX,
+        this.physics.lastImpactZ,
+        impactStrength,
+      );
+    }
 
     if (stepRes.enteredHandoff && this.transitionPhase === 'falling') {
       this.transitionPhase = 'handoff';
@@ -494,6 +588,38 @@ export class MazeEngine {
       this.interpQuat.w,
     );
 
+    const dropFade = Math.max(0, Math.min(1, (this.interpPos.y + 0.8) / 1.1));
+    const airFade = Math.max(0, Math.min(1, 1.0 - Math.max(0, this.interpPos.y - BALL_RADIUS) / 1.1));
+    const activeBallFade = this.isReady ? dropFade : 0;
+    const activeHeightFade = this.isReady ? dropFade * airFade : 0;
+    this.activeSlot.setBallKinematics(
+      this.interpPos.x,
+      this.interpPos.z,
+      activeBallFade,
+      activeHeightFade,
+    );
+    const ballSpeed =
+      this.transitionPhase === 'idle' ? Math.hypot(this.physics.vx, this.physics.vz) : 0;
+    this.activeSlot.updateTrail(
+      dt,
+      this.interpPos.x,
+      this.interpPos.z,
+      ballSpeed,
+      activeHeightFade,
+      hadWallImpact,
+    );
+    if (this.nextDescriptor) {
+      const distToNextBoard = this.interpPos.y - this.transitionTargetY;
+      const nextBallFade = Math.max(0, Math.min(1, 1.0 - distToNextBoard / 3.2));
+      const nextHeightFade = Math.max(0, Math.min(1, 1.0 - distToNextBoard / 1.4));
+      this.nextSlot.setBallKinematics(
+        this.nextRevealCenterX,
+        this.nextRevealCenterZ,
+        nextBallFade,
+        nextHeightFade,
+      );
+    }
+
     // Update active slot matrix BEFORE reading ball world position so camera tracks current tilt
     this.activeSlot.group.updateMatrixWorld(true);
     this.syncCameraAndLight();
@@ -577,6 +703,7 @@ export class MazeEngine {
     this.activeSlot.dispose();
     this.nextSlot.dispose();
     this.ballMaterial.dispose();
+    this.ballEnvRenderTarget.dispose();
     this.geometries.dispose();
     this.labelCache.dispose();
     this.postFx.dispose();

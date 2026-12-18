@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { compileMaze } from '../maze/compiledMaze';
 import { generateMaze } from '../maze/generator';
+import { TILE_VOID } from '../maze/tileConstants';
 import { BALL_RADIUS, DROP_DISTANCE, GRAVITY_Y } from './constants';
 import { MazePhysics } from './physics';
 
@@ -253,5 +254,82 @@ describe('MazePhysics', () => {
 
     const elapsedMs = performance.now() - start;
     expect(elapsedMs).toBeLessThan(50);
+  });
+
+  it('records strongest wall impact speed and contact coordinates, then clears on subsequent clear step', () => {
+    const maze = compileMaze([
+      [1, 1, 1],
+      [1, 0, 1],
+      [1, 1, 1],
+    ]);
+    const physics = new MazePhysics();
+    physics.resetAt(0.15, BALL_RADIUS, 0);
+    // Drive rightward into the East wall (wall face is at x = +0.5; contact at x = +0.2 within 1 frame)
+    physics.vx = 5.0;
+
+    const hitStep = physics.step(1 / 60, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 20,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+
+    expect(hitStep.substeps).toBeGreaterThan(0);
+    expect(physics.lastImpactSpeed).toBeGreaterThan(4.5);
+    expect(physics.lastImpactX).toBeCloseTo(0.5, 4);
+    expect(physics.lastImpactZ).toBeCloseTo(0, 4);
+
+    // Move away cleanly from the wall with leftward gravity; next step should report 0 impact speed
+    physics.resetAt(0, BALL_RADIUS, 0);
+    physics.vx = -1.0;
+    physics.step(1 / 60, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: -10,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(physics.lastImpactSpeed).toBe(0);
+  });
+
+  it('treats CELL_VOID cells as impassable boundaries', () => {
+    const maze = compileMaze([
+      [1, 1, 1],
+      [1, 9, TILE_VOID],
+      [1, 1, 1],
+    ]);
+    const physics = new MazePhysics();
+    physics.resetAt(maze.startX, BALL_RADIUS, maze.startZ);
+
+    stepDuration(physics, 0.8, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 60,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+
+    // Void cell starts at x = 0.5, so ball center must remain <= 0.5 - BALL_RADIUS
+    expect(physics.x).toBeLessThanOrEqual(0.5 - BALL_RADIUS + 1e-4);
+    expect(physics.x).toBeGreaterThan(-0.5);
   });
 });

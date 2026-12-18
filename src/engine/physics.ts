@@ -1,6 +1,7 @@
 import {
   CELL_PORTAL,
   CELL_TRAP,
+  CELL_VOID,
   CELL_WALL,
   type CompiledMaze,
 } from '../maze/compiledMaze';
@@ -90,6 +91,9 @@ export class MazePhysics {
 
   accumulator = 0;
   triggered = false;
+  lastImpactSpeed = 0;
+  lastImpactX = 0;
+  lastImpactZ = 0;
 
   resetAt(x: number, y: number, z: number): void {
     this.x = x;
@@ -114,6 +118,9 @@ export class MazePhysics {
     this.gz = 0;
     this.accumulator = 0;
     this.triggered = false;
+    this.lastImpactSpeed = 0;
+    this.lastImpactX = 0;
+    this.lastImpactZ = 0;
   }
 
   /**
@@ -135,6 +142,7 @@ export class MazePhysics {
     this.prevQz = this.qz;
     this.prevQw = this.qw;
     this.triggered = false;
+    this.lastImpactSpeed = 0;
   }
 
   getInterpolationAlpha(): number {
@@ -182,6 +190,7 @@ export class MazePhysics {
     let enteredHandoff = false;
     let landed = false;
     let substeps = 0;
+    this.lastImpactSpeed = 0;
 
     let currentPhase = params.phase;
 
@@ -382,7 +391,8 @@ export class MazePhysics {
 
   private isWallCell(maze: CompiledMaze, gx: number, gz: number): boolean {
     if (gx < 0 || gx >= maze.width || gz < 0 || gz >= maze.height) return true;
-    return maze.cells[gz * maze.width + gx] === CELL_WALL;
+    const cell = maze.cells[gz * maze.width + gx];
+    return cell === CELL_WALL || cell === CELL_VOID;
   }
 
   private pushOutWallContact(
@@ -421,6 +431,12 @@ export class MazePhysics {
 
     const vn = this.vx * nx + this.vz * nz;
     if (vn < 0) {
+      const impactSpeed = -vn;
+      if (impactSpeed > this.lastImpactSpeed) {
+        this.lastImpactSpeed = impactSpeed;
+        this.lastImpactX = this.x - nx * BALL_RADIUS;
+        this.lastImpactZ = this.z - nz * BALL_RADIUS;
+      }
       const impulse = (1 + WALL_RESTITUTION) * vn;
       this.vx -= impulse * nx;
       this.vz -= impulse * nz;

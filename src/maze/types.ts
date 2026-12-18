@@ -1,6 +1,6 @@
 import type { CompiledMaze } from './compiledMaze';
 
-export type TileType = 'wall' | 'floor' | 'portal' | 'trap' | 'start';
+export type TileType = 'wall' | 'floor' | 'portal' | 'trap' | 'start' | 'void';
 
 export interface PortalTile {
   type: 'portal';
@@ -38,6 +38,8 @@ export interface MazeDescriptor {
 export function getTileType(tile: Tile): string {
   if (typeof tile === 'number') {
     switch (tile) {
+      case -1:
+        return 'void';
       case 0:
         return 'floor';
       case 1:
