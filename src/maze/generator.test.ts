@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { generateMaze } from './mazeGenerator';
-import type { PortalTile } from '../types';
+import { generateMaze } from './generator';
+import type { PortalTile } from './types';
 
 function isPortalTile(value: unknown): value is PortalTile {
   return typeof value === 'object' && value !== null && (value as { type?: string }).type === 'portal';
@@ -47,13 +47,15 @@ describe('generateMaze', () => {
     expect(starts[0]).toEqual([1, 1]);
   });
 
-  it('places both NEXT and HOME portals', () => {
+  it('places both NEXT and HOME portals and traps', () => {
     const maze = generateMaze('portal-check');
     let hasNext = false;
     let hasHome = false;
+    let trapCount = 0;
 
     maze.forEach((row) => {
       row.forEach((cell) => {
+        if (cell === 6) trapCount++;
         if (!isPortalTile(cell)) return;
         if (cell.destination === 'endless' && cell.label === 'NEXT') hasNext = true;
         if (cell.destination === 'home' && cell.label === 'HOME') hasHome = true;
@@ -62,5 +64,6 @@ describe('generateMaze', () => {
 
     expect(hasNext).toBe(true);
     expect(hasHome).toBe(true);
+    expect(trapCount).toBeGreaterThan(0);
   });
 });

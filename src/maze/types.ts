@@ -1,3 +1,5 @@
+import type { CompiledMaze } from './compiledMaze';
+
 export type TileType = 'wall' | 'floor' | 'portal' | 'trap' | 'start';
 
 export interface PortalTile {
@@ -16,11 +18,11 @@ export interface StartTile {
   type: 'start';
 }
 
-export type Tile = 
-  | number 
-  | PortalTile 
-  | TrapTile 
-  | StartTile 
+export type Tile =
+  | number
+  | PortalTile
+  | TrapTile
+  | StartTile
   | { type: string; [key: string]: unknown };
 
 export type LevelMap = Tile[][];
@@ -29,18 +31,23 @@ export interface MazeDescriptor {
   id: string;
   path: string;
   map: LevelMap;
-  startPosition?: [number, number, number];
+  compiled: CompiledMaze;
+  startPosition: [number, number, number];
 }
 
-// Helper to get tile type
 export function getTileType(tile: Tile): string {
   if (typeof tile === 'number') {
     switch (tile) {
-      case 0: return 'floor';
-      case 1: return 'wall';
-      case 6: return 'trap';
-      case 9: return 'start';
-      default: return 'unknown';
+      case 0:
+        return 'floor';
+      case 1:
+        return 'wall';
+      case 6:
+        return 'trap';
+      case 9:
+        return 'start';
+      default:
+        return 'unknown';
     }
   }
   return tile.type;

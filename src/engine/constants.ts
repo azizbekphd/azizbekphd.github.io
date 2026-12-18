@@ -1,0 +1,56 @@
+export const CELL_SIZE = 1.0;
+export const WALL_HEIGHT = 1.0;
+export const BALL_RADIUS = 0.3;
+
+export const PORTAL_HOLE_RADIUS = 0.40;
+export const PORTAL_TRIGGER_RADIUS = 0.38;
+export const PORTAL_TRIGGER_Y = -0.42;
+
+export const TRAP_HOLE_RADIUS = 0.45;
+export const TRAP_TRIGGER_Y = -0.60;
+
+export const DROP_DISTANCE = 28.0;
+
+export const FIXED_DT = 1 / 240;
+export const MAX_FRAME_DT = 0.05;
+
+export const GRAVITY_Y = -30.0;
+export const TRANSITION_FALL_GRAVITY_Y = -45.0;
+
+export const DESKTOP_GRAVITY_HORIZONTAL = 23.0;
+export const DESKTOP_BOARD_MAX_TILT_RAD = (16 * Math.PI) / 180;
+export const DESKTOP_BOARD_LERP_60 = 0.11;
+
+export const MOBILE_BOARD_MAX_TILT_RAD = (18 * Math.PI) / 180;
+export const MOBILE_BOARD_LERP_60 = 0.1;
+
+export const BOARD_RETURN_LERP_60 = 0.08;
+export const NEXT_BOARD_LERP_60 = 0.1;
+
+export const GRAVITY_LERP_IDLE_DESKTOP_60 = 0.21;
+export const GRAVITY_LERP_IDLE_MOBILE_60 = 0.15;
+export const GRAVITY_LERP_TRANSITION_60 = 0.1;
+
+export const CAMERA_HEIGHT = 20.0;
+export const TRANSITION_CAMERA_HEIGHT_BOOST = 2.5;
+export const DEFAULT_CAMERA_FOV = 40.0;
+export const TRANSITION_FOV_BOOST = 6.0;
+
+export const REVEAL_RADIUS_MIN = 2.0;
+export const REVEAL_RADIUS_SPAN = 16.0;
+export const REVEAL_SOFTNESS = 3.25;
+
+export const ACTIVE_STATIC_SHADOW_MAX_NEXT_OPACITY = 0.2;
+export const TRANSITION_LANDING_SOFT_RANGE = 4.5;
+export const FALL_VISUAL_DAMP_UP = 12.0;
+export const FALL_VISUAL_DAMP_DOWN = 4.25;
+
+export const SLOT_MAX_WALLS = 512;
+export const SLOT_MAX_FLOORS = 512;
+export const SLOT_MAX_PORTALS = 8;
+export const SLOT_MAX_TRAPS = 48;
+
+export function expLerpFactor(factorAt60Hz: number, dt: number): number {
+  if (dt <= 0) return 0;
+  return 1 - Math.pow(1 - factorAt60Hz, dt * 60);
+}

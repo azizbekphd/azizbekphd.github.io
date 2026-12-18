@@ -4,7 +4,7 @@ import {
   TILE_FLOOR as FLOOR,
   TILE_START as START,
   TILE_WALL as WALL,
-} from './utils/maze/tileConstants';
+} from './tileConstants';
 
 export const levelHome: Tile[][] = [
   [WALL, WALL, WALL, WALL, WALL, createPortalTile('projects', 'PROJECTS', '#00ccff'), WALL, WALL, WALL, WALL, WALL],
