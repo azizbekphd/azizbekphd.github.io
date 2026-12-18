@@ -28,6 +28,7 @@ function bootstrap(): void {
   };
   syncOrientation();
   window.addEventListener('resize', syncOrientation, { passive: true });
+  window.addEventListener('orientationchange', syncOrientation, { passive: true });
 
   const handleFirstTap = () => {
     if (!isMobile || window.innerWidth > window.innerHeight) return;
@@ -50,6 +51,7 @@ function bootstrap(): void {
     () => {
       stopPopState();
       window.removeEventListener('resize', syncOrientation);
+      window.removeEventListener('orientationchange', syncOrientation);
       window.removeEventListener('click', handleFirstTap);
       engine.dispose();
       overlays.dispose();

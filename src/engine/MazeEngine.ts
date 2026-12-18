@@ -328,6 +328,7 @@ export class MazeEngine {
     await this.input.requestMobilePermission();
     this.isReady = true;
     this.ballMesh.visible = true;
+    this.activeSlot.triggerImpact(this.physics.x, this.physics.z, 0.72);
   }
 
   navigateToPath(path: string): void {
