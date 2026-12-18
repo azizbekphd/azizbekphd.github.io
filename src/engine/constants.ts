@@ -40,7 +40,7 @@ export const REVEAL_RADIUS_MIN = 2.0;
 export const REVEAL_RADIUS_SPAN = 16.0;
 export const REVEAL_SOFTNESS = 3.25;
 
-export const ACTIVE_STATIC_SHADOW_MAX_NEXT_OPACITY = 0.2;
+export const SHADOW_HANDOFF_ACTIVE_OPACITY = 0.01;
 export const TRANSITION_LANDING_SOFT_RANGE = 4.5;
 export const FALL_VISUAL_DAMP_UP = 12.0;
 export const FALL_VISUAL_DAMP_DOWN = 4.25;

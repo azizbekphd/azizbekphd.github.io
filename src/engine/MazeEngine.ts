@@ -4,7 +4,6 @@ import { mazeFromPath, resolveFailDestination, resolvePortalDestination } from '
 import { markDuration, updateRuntimeStats } from '../utils/perf';
 import { BoardSlot } from './BoardSlot';
 import {
-  ACTIVE_STATIC_SHADOW_MAX_NEXT_OPACITY,
   BALL_RADIUS,
   BOARD_RETURN_LERP_60,
   CAMERA_HEIGHT,
@@ -14,6 +13,7 @@ import {
   MAX_FRAME_DT,
   MOBILE_BOARD_LERP_60,
   NEXT_BOARD_LERP_60,
+  SHADOW_HANDOFF_ACTIVE_OPACITY,
   TRANSITION_CAMERA_HEIGHT_BOOST,
   TRANSITION_FOV_BOOST,
   expLerpFactor,
@@ -89,6 +89,7 @@ export class MazeEngine {
   private trapPhysicsOpen = false;
   private transitionStartMs = 0;
   private pendingNavTimer: number | null = null;
+  private shadowFocusLowerBoard = false;
 
   private statsFrames = 0;
   private statsElapsedMs = 0;
@@ -254,6 +255,8 @@ export class MazeEngine {
     this.transitionPhase = 'idle';
     this.fallStartY = null;
     this.fallVisualIntensity = 0;
+    this.shadowFocusLowerBoard = false;
+    this.dirLight.shadow.intensity = 1.0;
 
     this.activeSlot.group.updateMatrixWorld(true);
     this.syncCameraAndLight();
@@ -306,6 +309,7 @@ export class MazeEngine {
     );
     this.nextSlot.setCastsStaticShadows(false);
 
+    this.shadowFocusLowerBoard = false;
     this.transitionPhase = 'falling';
     this.transitionStartMs = setupStart;
 
@@ -340,6 +344,8 @@ export class MazeEngine {
     this.nextDescriptor = null;
     this.transitionPhase = 'idle';
     this.fallStartY = null;
+    this.shadowFocusLowerBoard = false;
+    this.dirLight.shadow.intensity = 1.0;
 
     const navPath = this.activeDescriptor.path;
     const navReplace = navPath.endsWith('/retry');
@@ -454,9 +460,18 @@ export class MazeEngine {
         this.nextRevealCenterZ,
         revealRadius,
       );
-      this.activeSlot.setCastsStaticShadows(
-        this.transitionPhase === 'falling' && nextOpacity < ACTIVE_STATIC_SHADOW_MAX_NEXT_OPACITY,
-      );
+
+      if (activeOpacity > SHADOW_HANDOFF_ACTIVE_OPACITY) {
+        this.shadowFocusLowerBoard = false;
+        this.activeSlot.setCastsStaticShadows(true);
+        this.nextSlot.setCastsStaticShadows(false);
+        this.dirLight.shadow.intensity = activeOpacity;
+      } else {
+        this.shadowFocusLowerBoard = true;
+        this.activeSlot.setCastsStaticShadows(false);
+        this.nextSlot.setCastsStaticShadows(true);
+        this.dirLight.shadow.intensity = nextOpacity;
+      }
     }
 
     this.fallVisualIntensity = stepFallVisualIntensity(
@@ -507,12 +522,13 @@ export class MazeEngine {
       this.lastAppliedFov = targetFov;
     }
 
+    const lightTargetY = this.shadowFocusLowerBoard ? -DROP_DISTANCE : this.ballWorldPos.y;
     this.dirLight.position.set(
       this.ballWorldPos.x + 15,
-      this.ballWorldPos.y + 25,
+      lightTargetY + 25,
       this.ballWorldPos.z + 15,
     );
-    this.dirLight.target.position.copy(this.ballWorldPos);
+    this.dirLight.target.position.set(this.ballWorldPos.x, lightTargetY, this.ballWorldPos.z);
     this.dirLight.target.updateMatrixWorld();
   }
 

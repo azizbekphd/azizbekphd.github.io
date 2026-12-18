@@ -87,6 +87,7 @@ export class BoardSlot {
     this.materials = createSlotMaterials(this.uniforms);
 
     this.wallMesh = new THREE.InstancedMesh(geometries.wallBox, this.materials.wallMat, SLOT_MAX_WALLS);
+    this.wallMesh.customDepthMaterial = this.materials.wallDepthMat;
     this.wallMesh.castShadow = true;
     this.wallMesh.receiveShadow = true;
     initIdentityMatrices(this.wallMesh, SLOT_MAX_WALLS);

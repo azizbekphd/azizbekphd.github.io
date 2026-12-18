@@ -24,6 +24,7 @@ export interface SlotMaterialOptions {
 
 export interface SlotMaterials {
   wallMat: THREE.MeshLambertMaterial;
+  wallDepthMat: THREE.MeshDepthMaterial;
   floorMat: THREE.MeshLambertMaterial;
   pitMat: THREE.MeshBasicMaterial;
   trapDoorMat: THREE.MeshLambertMaterial;
@@ -165,6 +166,47 @@ function patchSlotMaterial<
   return material;
 }
 
+function createWallDepthMaterial(uniforms: SlotRevealUniforms): THREE.MeshDepthMaterial {
+  const depthMat = new THREE.MeshDepthMaterial();
+  depthMat.customProgramCacheKey = () => 'maze-slot-wall-depth';
+  depthMat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vRevealCellXZ;')
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        #ifdef USE_INSTANCING
+          vRevealCellXZ = ( instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xz;
+        #else
+          vRevealCellXZ = vec2( 0.0 );
+        #endif`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uRevealEnabled;
+        uniform vec2 uRevealCenter;
+        uniform float uRevealRadius;
+        uniform float uRevealSoftness;
+        varying vec2 vRevealCellXZ;`,
+      )
+      .replace(
+        '#include <clipping_planes_fragment>',
+        `#include <clipping_planes_fragment>
+        if ( uRevealEnabled > 0.5 ) {
+          float revealDist = distance( vRevealCellXZ, uRevealCenter );
+          float revealCutoff = max( 0.0, uRevealRadius - uRevealSoftness * 0.35 );
+          if ( revealDist > revealCutoff ) discard;
+        }`,
+      );
+  };
+  return depthMat;
+}
+
 export function createSlotMaterials(uniforms: SlotRevealUniforms): SlotMaterials {
   const wallMat = patchSlotMaterial(
     new THREE.MeshLambertMaterial({
@@ -175,6 +217,8 @@ export function createSlotMaterials(uniforms: SlotRevealUniforms): SlotMaterials
     uniforms,
     { cacheKey: 'maze-slot-lambert-wall' },
   );
+
+  const wallDepthMat = createWallDepthMaterial(uniforms);
 
   const floorMat = patchSlotMaterial(
     new THREE.MeshLambertMaterial({
@@ -248,6 +292,7 @@ export function createSlotMaterials(uniforms: SlotRevealUniforms): SlotMaterials
 
   return {
     wallMat,
+    wallDepthMat,
     floorMat,
     pitMat,
     trapDoorMat,
@@ -260,6 +305,7 @@ export function createSlotMaterials(uniforms: SlotRevealUniforms): SlotMaterials
 
 export function disposeSlotMaterials(materials: SlotMaterials): void {
   materials.wallMat.dispose();
+  materials.wallDepthMat.dispose();
   materials.floorMat.dispose();
   materials.pitMat.dispose();
   materials.trapDoorMat.dispose();
