@@ -134,7 +134,7 @@ html, body, #root {
 
 .overlay-card--tap {
   width: min(328px, calc(100vw - 44px));
-  padding: 26px 24px 22px;
+  padding: 24px 24px 26px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -142,13 +142,14 @@ html, body, #root {
 }
 
 .overlay-card--orientation {
-  width: min(440px, calc(100vw - 36px));
+  width: min(400px, calc(100vw - 40px));
   max-height: calc(100dvh - 32px);
-  padding: 22px 26px;
+  padding: 20px 26px;
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 22px;
+  justify-content: center;
+  gap: 20px;
   text-align: left;
 }
 
@@ -217,33 +218,8 @@ html, body, #root {
   right: 3px;
 }
 
-.orientation-overlay__eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.2em;
-  color: rgba(196, 214, 236, 0.72);
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: #29c7ff;
-  box-shadow: 0 0 8px rgba(41, 199, 255, 0.9);
-  animation: maze-pulse-dot 2.4s ease-in-out infinite;
-}
-
-.status-dot--warn {
-  background: #ff9a3c;
-  box-shadow: 0 0 8px rgba(255, 154, 60, 0.9);
-}
-
 .tap-overlay__emblem {
-  margin: 4px 0 18px;
+  margin: 4px 0 20px;
   display: grid;
   place-items: center;
 }
@@ -307,27 +283,6 @@ html, body, #root {
   text-shadow: 0 0 14px rgba(41, 199, 255, 0.45);
 }
 
-.overlay-divider {
-  width: 100%;
-  height: 1px;
-  margin: 18px 0 14px;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(41, 199, 255, 0.28) 50%,
-    transparent 100%
-  );
-}
-
-.tap-overlay__hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.72rem;
-  letter-spacing: 0.14em;
-  color: rgba(176, 196, 218, 0.76);
-}
-
 .orientation-overlay__emblem {
   flex-shrink: 0;
   display: grid;
@@ -340,23 +295,13 @@ html, body, #root {
   animation: maze-rotate-portrait 3.2s cubic-bezier(0.32, 0.04, 0.24, 1) infinite;
 }
 
-.orientation-overlay__copy {
-  min-width: 0;
-}
-
-.orientation-overlay__copy h2 {
-  margin: 8px 0 6px;
-  font-size: 0.98rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  color: #f3f8ff;
-}
-
-.orientation-overlay__copy p {
+.orientation-overlay__title {
   margin: 0;
-  font-size: 0.76rem;
-  line-height: 1.5;
-  color: rgba(176, 196, 218, 0.78);
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: #f3f8ff;
+  text-shadow: 0 0 14px rgba(41, 199, 255, 0.32);
 }
 
 @media (max-width: 360px) {
@@ -364,10 +309,6 @@ html, body, #root {
     flex-direction: column;
     text-align: center;
     gap: 14px;
-  }
-
-  .orientation-overlay__eyebrow {
-    justify-content: center;
   }
 }
 
@@ -384,18 +325,6 @@ html, body, #root {
   }
   50% {
     transform: translate(5px, 4px);
-  }
-}
-
-@keyframes maze-pulse-dot {
-  0%,
-  100% {
-    opacity: 0.65;
-    transform: scale(0.9);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.1);
   }
 }
 
@@ -430,7 +359,6 @@ html, body, #root {
     transition-duration: 80ms;
   }
 
-  .status-dot,
   .emblem-ring,
   .emblem-ball,
   .tap-overlay__cta::before,

@@ -1,9 +1,9 @@
 import type * as THREE from 'three';
 
 export const TRAIL_POINT_COUNT = 10;
-export const TRAIL_LIFETIME = 0.42;
+export const TRAIL_LIFETIME = 0.50;
 
-const TRAIL_PADDING = 0.28;
+const TRAIL_PADDING = 0.34;
 const INVALID_MIN = 1e6;
 const INVALID_MAX = -1e6;
 
@@ -64,7 +64,7 @@ export class TrailBuffer {
       this.points[this.count].set(0, 0, TRAIL_LIFETIME, 0);
     }
 
-    const speedNorm = Math.max(0, Math.min(1, (speed - 0.65) / 6.5)) * heightFade;
+    const speedNorm = Math.max(0, Math.min(1, (speed - 0.55) / 5.4)) * heightFade;
 
     if (speedNorm > 0.015) {
       if (this.count < 2) {

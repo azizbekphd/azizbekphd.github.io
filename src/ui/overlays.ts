@@ -148,44 +148,6 @@ function createTapEmblemSvg(): SVGSVGElement {
   return svg;
 }
 
-function createTiltHintSvg(): SVGSVGElement {
-  const svg = createSvgElement('svg', {
-    viewBox: '0 0 16 16',
-    width: '16',
-    height: '16',
-    'aria-hidden': 'true',
-  });
-  const frame = createSvgElement('rect', {
-    x: '4.5',
-    y: '1.75',
-    width: '7',
-    height: '12.5',
-    rx: '1.5',
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': '1.25',
-    transform: 'rotate(-14 8 8)',
-  });
-  const leftChevron = createSvgElement('path', {
-    d: 'M 2.3 5.3 L 1 7 L 2.8 8.3',
-    fill: 'none',
-    stroke: '#29c7ff',
-    'stroke-width': '1.25',
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
-  });
-  const rightChevron = createSvgElement('path', {
-    d: 'M 13.7 7.7 L 15 9.4 L 13.2 10.7',
-    fill: 'none',
-    stroke: '#29c7ff',
-    'stroke-width': '1.25',
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
-  });
-  svg.append(frame, leftChevron, rightChevron);
-  return svg;
-}
-
 function createOrientationEmblemSvg(): SVGSVGElement {
   const svg = createSvgElement('svg', {
     viewBox: '0 0 76 76',
@@ -353,23 +315,7 @@ export function createOverlays(root: HTMLElement, isMobile: boolean): AppOverlay
   tapTitle.textContent = 'TAP TO ENTER';
   tapCta.appendChild(tapTitle);
 
-  const divider = document.createElement('div');
-  divider.className = 'overlay-divider';
-  divider.setAttribute('aria-hidden', 'true');
-
-  const tapHint = document.createElement('div');
-  tapHint.className = 'tap-overlay__hint';
-  const tapHintText = document.createElement('span');
-  tapHintText.textContent = 'TILT DEVICE TO STEER';
-  tapHint.append(createTiltHintSvg(), tapHintText);
-
-  tapCard.append(
-    ...createCornerBrackets(),
-    tapEmblem,
-    tapCta,
-    divider,
-    tapHint,
-  );
+  tapCard.append(...createCornerBrackets(), tapEmblem, tapCta);
   tapOverlay.appendChild(tapCard);
 
   const orientationOverlay = document.createElement('div');
@@ -386,26 +332,11 @@ export function createOverlays(root: HTMLElement, isMobile: boolean): AppOverlay
   orientEmblem.setAttribute('aria-hidden', 'true');
   orientEmblem.appendChild(createOrientationEmblemSvg());
 
-  const orientCopy = document.createElement('div');
-  orientCopy.className = 'orientation-overlay__copy';
-
-  const orientEyebrow = document.createElement('div');
-  orientEyebrow.className = 'orientation-overlay__eyebrow';
-  const orientDot = document.createElement('span');
-  orientDot.className = 'status-dot status-dot--warn';
-  orientDot.setAttribute('aria-hidden', 'true');
-  const orientEyebrowText = document.createElement('span');
-  orientEyebrowText.textContent = 'PORTRAIT LOCK';
-  orientEyebrow.append(orientDot, orientEyebrowText);
-
   const orientHeading = document.createElement('h2');
+  orientHeading.className = 'orientation-overlay__title';
   orientHeading.textContent = 'ROTATE TO PORTRAIT';
 
-  const orientDesc = document.createElement('p');
-  orientDesc.textContent = 'Tilt controls are calibrated for vertical grip.';
-
-  orientCopy.append(orientEyebrow, orientHeading, orientDesc);
-  orientCard.append(...createCornerBrackets(), orientEmblem, orientCopy);
+  orientCard.append(...createCornerBrackets(), orientEmblem, orientHeading);
   orientationOverlay.appendChild(orientCard);
 
   shell.append(tapOverlay, orientationOverlay);

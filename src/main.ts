@@ -1,7 +1,6 @@
 import './index.css';
-import { getInitialPath, navigate, onPopState } from './app/router';
+import { createRouter } from './app/router';
 import { MazeEngine } from './engine/MazeEngine';
-import { mazeFromPath } from './maze/routing';
 import { createOverlays } from './ui/overlays';
 
 function bootstrap(): void {
@@ -12,14 +11,15 @@ function bootstrap(): void {
   const initialReady = !isMobile;
 
   const overlays = createOverlays(root, isMobile);
-  const initialDescriptor = mazeFromPath(getInitialPath());
+  const router = createRouter();
+  const initialDescriptor = router.init();
 
   const engine = new MazeEngine({
     canvas: overlays.canvas,
     initialDescriptor,
     isMobile,
     initialReady,
-    onNavigate: (path, replace) => navigate(path, replace),
+    onNavigate: (path, fromPath) => router.navigate(path, fromPath),
   });
 
   const syncOrientation = () => {
@@ -41,23 +41,38 @@ function bootstrap(): void {
     window.addEventListener('click', handleFirstTap);
   }
 
-  const stopPopState = onPopState((path) => {
-    const normalized = path === '/endless' ? getInitialPath() : path;
-    engine.navigateToPath(normalized);
+  const stopPopState = router.subscribe((descriptor) => {
+    engine.navigateToPath(descriptor);
   });
 
-  window.addEventListener(
-    'pagehide',
-    () => {
-      stopPopState();
-      window.removeEventListener('resize', syncOrientation);
-      window.removeEventListener('orientationchange', syncOrientation);
-      window.removeEventListener('click', handleFirstTap);
-      engine.dispose();
-      overlays.dispose();
-    },
-    { once: true },
-  );
+  const cleanup = () => {
+    stopPopState();
+    window.removeEventListener('resize', syncOrientation);
+    window.removeEventListener('orientationchange', syncOrientation);
+    window.removeEventListener('click', handleFirstTap);
+    window.removeEventListener('pagehide', onPageHide);
+    window.removeEventListener('pageshow', onPageShow);
+    engine.dispose();
+    overlays.dispose();
+  };
+
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (event.persisted) {
+      engine.pause();
+      return;
+    }
+    cleanup();
+  };
+
+  const onPageShow = (event: PageTransitionEvent) => {
+    if (!event.persisted) return;
+    syncOrientation();
+    engine.navigateToPath(router.syncFromLocation());
+    engine.resume();
+  };
+
+  window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('pageshow', onPageShow);
 }
 
 bootstrap();

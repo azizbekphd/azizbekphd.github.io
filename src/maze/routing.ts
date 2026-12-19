@@ -59,18 +59,35 @@ export function clearDynamicCache(): void {
   dynamicDescriptorCache.clear();
 }
 
+export function normalizePathname(path: string): string {
+  const collapsed = path.replace(/\/+/g, '/');
+  const withLeading = collapsed.startsWith('/') ? collapsed : `/${collapsed}`;
+  if (withLeading.length > 1 && withLeading.endsWith('/')) {
+    return withLeading.slice(0, -1);
+  }
+  return withLeading || '/';
+}
+
+export function stripRetrySuffix(path: string): string | null {
+  const normalized = normalizePathname(path);
+  const match = normalized.match(/^(\/endless\/[^/]+)\/retry$/);
+  return match ? match[1] : null;
+}
+
 export function mazeFromPath(path: string): MazeDescriptor {
-  if (path === '/projects') {
-    return getOrCreateStatic(path, () => buildDescriptor('projects', path, levelProjects));
+  const normalized = normalizePathname(path);
+
+  if (normalized === '/projects') {
+    return getOrCreateStatic('/projects', () => buildDescriptor('projects', '/projects', levelProjects));
   }
-  if (path === '/skills') {
-    return getOrCreateStatic(path, () => buildDescriptor('skills', path, levelSkills));
+  if (normalized === '/skills') {
+    return getOrCreateStatic('/skills', () => buildDescriptor('skills', '/skills', levelSkills));
   }
-  if (path === '/contact') {
-    return getOrCreateStatic(path, () => buildDescriptor('contact', path, levelContact));
+  if (normalized === '/contact') {
+    return getOrCreateStatic('/contact', () => buildDescriptor('contact', '/contact', levelContact));
   }
 
-  if (path === '/endless') {
+  if (normalized === '/endless') {
     const seed = randomSeed();
     const endlessPath = `/endless/${seed}`;
     return getOrCreateDynamic(endlessPath, () =>
@@ -82,12 +99,12 @@ export function mazeFromPath(path: string): MazeDescriptor {
     );
   }
 
-  const retryMatch = path.match(/^\/endless\/([^/]+)\/retry$/);
+  const retryMatch = normalized.match(/^\/endless\/([^/]+)\/retry$/);
   if (retryMatch) {
-    return getOrCreateDynamic(path, () => buildDescriptor('retry', path, levelRetry));
+    return getOrCreateDynamic(normalized, () => buildDescriptor('retry', normalized, levelRetry));
   }
 
-  const endlessMatch = path.match(/^\/endless\/([^/]+)$/);
+  const endlessMatch = normalized.match(/^\/endless\/([^/]+)$/);
   if (endlessMatch) {
     const seed = endlessMatch[1];
     const endlessPath = `/endless/${seed}`;

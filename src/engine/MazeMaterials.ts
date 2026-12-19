@@ -366,6 +366,7 @@ function patchSlotMaterial<
               floorBoardXZ.y >= uTrailBounds.y && floorBoardXZ.y <= uTrailBounds.w
             ) {
               float trailEnergy = 0.0;
+              float trailCore = 0.0;
               float headClear = mix( 1.0, smoothstep( 0.14, 0.34, floorBallDist ), uBallHeightFade );
               for ( int i = 0; i < ${TRAIL_POINT_COUNT - 1}; i ++ ) {
                 vec4 p0 = uTrailPoints[ i ];
@@ -381,15 +382,20 @@ function patchSlotMaterial<
                   float segAge = mix( p0.z, p1.z, h );
                   float segStrength = mix( p0.w, p1.w, h );
                   float life = clamp( 1.0 - segAge / ${TRAIL_LIFETIME.toFixed(2)}, 0.0, 1.0 );
-                  float width = mix( 0.04, 0.23, life );
+                  float lifeCurve = life * ( 0.35 + 0.65 * life );
+                  float width = mix( 0.05, 0.26, life );
                   float crossMask = 1.0 - smoothstep( 0.0, width, dist );
-                  float segEnergy = crossMask * crossMask * life * life * segStrength * headClear;
+                  float segEnergy = crossMask * crossMask * lifeCurve * segStrength * headClear;
+                  float coreMask = 1.0 - smoothstep( 0.0, width * 0.48, dist );
+                  float segCore = coreMask * coreMask * life * life * segStrength * headClear;
                   trailEnergy = max( trailEnergy, segEnergy );
+                  trailCore = max( trailCore, segCore );
                 }
               }
               if ( trailEnergy > 0.001 ) {
-                float wakeBoost = trailEnergy * ( 0.085 + 0.125 * floorGrout );
-                totalEmissiveRadiance += vec3( 0.16, 0.78, 1.0 ) * wakeBoost;
+                float wakeBoost = trailEnergy * ( 0.19 + 0.22 * floorGrout ) + trailCore * ( 0.14 + 0.16 * floorGrout );
+                vec3 trailCol = mix( vec3( 0.14, 0.78, 1.0 ), vec3( 0.62, 0.94, 1.0 ), clamp( trailCore * 0.85, 0.0, 1.0 ) );
+                totalEmissiveRadiance += trailCol * wakeBoost;
               }
             }
 

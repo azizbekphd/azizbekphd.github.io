@@ -44,7 +44,7 @@ export interface MazeEngineOptions {
   initialDescriptor: MazeDescriptor;
   isMobile: boolean;
   initialReady: boolean;
-  onNavigate: (path: string, replace: boolean) => void;
+  onNavigate: (path: string, fromPath: string) => void;
 }
 
 const FOV_APPLY_EPSILON = 0.02;
@@ -84,7 +84,7 @@ export class MazeEngine {
 
   private isReady: boolean;
   private readonly isMobile: boolean;
-  private readonly onNavigate: (path: string, replace: boolean) => void;
+  private readonly onNavigate: (path: string, fromPath: string) => void;
 
   private rafId = 0;
   private disposed = false;
@@ -92,7 +92,6 @@ export class MazeEngine {
   private elapsedTime = 0;
   private trapPhysicsOpen = false;
   private transitionStartMs = 0;
-  private pendingNavTimer: number | null = null;
   private shadowFocusLowerBoard = false;
 
   private statsFrames = 0;
@@ -312,10 +311,14 @@ export class MazeEngine {
     this.nextSlot.setBallKinematics(0, 0, 0, 0);
 
     this.nextSlot.hide();
+    this.nextSlot.setOpacityAndReveal(1.0, false);
+    this.nextSlot.setCastsStaticShadows(false);
+    this.ballMesh.visible = this.isReady;
     this.nextDescriptor = null;
     this.transitionPhase = 'idle';
     this.fallStartY = null;
     this.fallVisualIntensity = 0;
+    this.transitionStartMs = 0;
     this.shadowFocusLowerBoard = false;
     this.dirLight.shadow.intensity = 1.0;
 
@@ -331,10 +334,26 @@ export class MazeEngine {
     this.activeSlot.triggerImpact(this.physics.x, this.physics.z, 0.72);
   }
 
-  navigateToPath(path: string): void {
-    if (path === this.activeDescriptor.path && this.transitionPhase === 'idle') return;
-    const descriptor = mazeFromPath(path);
+  navigateToPath(target: string | MazeDescriptor): void {
+    const descriptor = typeof target === 'string' ? mazeFromPath(target) : target;
+    if (descriptor.path === this.activeDescriptor.path && this.transitionPhase === 'idle') return;
+    this.input.resetDesktopInput();
     this.mountInitialMaze(descriptor);
+  }
+
+  pause(): void {
+    if (this.rafId !== 0) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+    this.input.resetDesktopInput();
+  }
+
+  resume(): void {
+    if (this.disposed || this.rafId !== 0) return;
+    this.handleResize();
+    this.lastFrameTimeMs = performance.now();
+    this.rafId = window.requestAnimationFrame(this.frameLoop);
   }
 
   private startTransition(
@@ -345,6 +364,7 @@ export class MazeEngine {
   ): void {
     if (this.transitionPhase !== 'idle') return;
     const setupStart = performance.now();
+    const prevPath = this.activeDescriptor.path;
 
     const offsetX = entryX - destination.compiled.startX;
     const offsetZ = entryZ - destination.compiled.startZ;
@@ -374,6 +394,7 @@ export class MazeEngine {
     this.shadowFocusLowerBoard = false;
     this.transitionPhase = 'falling';
     this.transitionStartMs = setupStart;
+    this.onNavigate(destination.path, prevPath);
 
     const setupMs = performance.now() - setupStart;
     updateRuntimeStats({ lastTransitionSetupMs: setupMs });
@@ -412,18 +433,6 @@ export class MazeEngine {
     this.fallStartY = null;
     this.shadowFocusLowerBoard = false;
     this.dirLight.shadow.intensity = 1.0;
-
-    const navPath = this.activeDescriptor.path;
-    const navReplace = navPath.endsWith('/retry');
-    if (this.pendingNavTimer !== null) {
-      window.clearTimeout(this.pendingNavTimer);
-    }
-    this.pendingNavTimer = window.setTimeout(() => {
-      this.pendingNavTimer = null;
-      if (!this.disposed) {
-        this.onNavigate(navPath, navReplace);
-      }
-    }, 0);
 
     const swapMs = performance.now() - swapStart;
     updateRuntimeStats({ lastTransitionSwapMs: swapMs });
@@ -692,10 +701,9 @@ export class MazeEngine {
 
   dispose(): void {
     this.disposed = true;
-    window.cancelAnimationFrame(this.rafId);
-    if (this.pendingNavTimer !== null) {
-      window.clearTimeout(this.pendingNavTimer);
-      this.pendingNavTimer = null;
+    if (this.rafId !== 0) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
     }
     window.removeEventListener('resize', this.onResizeBound);
     document.removeEventListener('visibilitychange', this.onVisibilityBound);

@@ -50,6 +50,7 @@ export class InputController {
     };
 
     this.onKeyDownBound = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       this.keysDown.add(e.code);
     };
 
@@ -143,6 +144,12 @@ export class InputController {
     out.gz = -py * DESKTOP_GRAVITY_HORIZONTAL;
     out.tiltX = -py * DESKTOP_BOARD_MAX_TILT_RAD;
     out.tiltZ = -px * DESKTOP_BOARD_MAX_TILT_RAD;
+  }
+
+  resetDesktopInput(): void {
+    this.pointerX = 0;
+    this.pointerY = 0;
+    this.keysDown.clear();
   }
 
   dispose(): void {

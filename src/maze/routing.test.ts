@@ -5,8 +5,10 @@ import {
   clearDynamicCache,
   getDynamicCacheSize,
   mazeFromPath,
+  normalizePathname,
   resolveFailDestination,
   resolvePortalDestination,
+  stripRetrySuffix,
 } from './routing';
 
 describe('maze routing helpers', () => {
@@ -61,5 +63,25 @@ describe('maze routing helpers', () => {
       mazeFromPath(`/endless/seed-${i}`);
     }
     expect(getDynamicCacheSize()).toBe(32);
+  });
+
+  it('normalizes trailing slashes, repeated slashes, and retry suffixes', () => {
+    expect(normalizePathname('')).toBe('/');
+    expect(normalizePathname('///')).toBe('/');
+    expect(normalizePathname('/projects/')).toBe('/projects');
+    expect(normalizePathname('skills//')).toBe('/skills');
+    expect(normalizePathname('/endless/abc/retry/')).toBe('/endless/abc/retry');
+
+    expect(stripRetrySuffix('/endless/abc/retry')).toBe('/endless/abc');
+    expect(stripRetrySuffix('/endless/abc/retry/')).toBe('/endless/abc');
+    expect(stripRetrySuffix('/endless/abc')).toBeNull();
+    expect(stripRetrySuffix('/')).toBeNull();
+
+    expect(mazeFromPath('/projects/').path).toBe('/projects');
+    expect(mazeFromPath('/skills//').path).toBe('/skills');
+    expect(mazeFromPath('/endless/my-seed/retry/').path).toBe('/endless/my-seed/retry');
+    const endlessSlash = mazeFromPath('/endless/');
+    expect(endlessSlash.id).toBe('endless');
+    expect(endlessSlash.path).toMatch(/^\/endless\/[^/]+$/);
   });
 });
