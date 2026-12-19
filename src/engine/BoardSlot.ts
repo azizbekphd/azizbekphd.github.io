@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CompiledMaze } from '../maze/compiledMaze';
 import {
+  BLACK_HOLE_MAX_RADIUS,
   SLOT_MAX_FLOORS,
   SLOT_MAX_PORTALS,
   SLOT_MAX_TRAPS,
@@ -99,6 +100,8 @@ export class BoardSlot {
   readonly trapPitMesh: THREE.InstancedMesh;
   readonly trapDoorMesh: THREE.InstancedMesh;
   readonly trapRingMesh: THREE.InstancedMesh;
+  readonly blackHolePitMesh: THREE.Mesh;
+  readonly blackHoleRingMesh: THREE.Mesh;
   readonly labelMeshes: THREE.Mesh[] = [];
 
   private readonly wallGeo: THREE.BufferGeometry;
@@ -232,6 +235,15 @@ export class BoardSlot {
     this.trapRingMesh = new THREE.InstancedMesh(geometries.trapRing, this.materials.trapRingMat, SLOT_MAX_TRAPS);
     initIdentityMatrices(this.trapRingMesh, SLOT_MAX_TRAPS);
 
+    this.blackHolePitMesh = new THREE.Mesh(geometries.blackHolePit, this.materials.blackHolePitMat);
+    this.blackHolePitMesh.frustumCulled = false;
+    this.blackHolePitMesh.visible = false;
+
+    this.blackHoleRingMesh = new THREE.Mesh(geometries.blackHoleRing, this.materials.blackHoleRingMat);
+    this.blackHoleRingMesh.frustumCulled = false;
+    this.blackHoleRingMesh.renderOrder = 2;
+    this.blackHoleRingMesh.visible = false;
+
     this.group.add(
       this.wallMesh,
       this.floorMesh,
@@ -244,9 +256,11 @@ export class BoardSlot {
       this.trapPitMesh,
       this.trapDoorMesh,
       this.trapRingMesh,
+      this.blackHolePitMesh,
+      this.blackHoleRingMesh,
     );
 
-    const warmupTex = this.labels.get('HOME', this.maxAnisotropy);
+    const warmupTex = this.labels.get('PROJECTS', this.maxAnisotropy);
     for (let i = 0; i < SLOT_MAX_PORTALS; i++) {
       const mat = this.materials.labelMats[i];
       mat.map = warmupTex.texture;
@@ -316,6 +330,8 @@ export class BoardSlot {
 
     setInstanceTranslation(this.trapRingMesh, 0, 0, -0.032, 0);
     commitInstanceWrites(this.trapRingMesh, 1);
+
+    this.setBlackHole(0, 0, BLACK_HOLE_MAX_RADIUS, -1, 0.15);
 
     for (let i = 0; i < this.labelMeshes.length; i++) {
       this.labelMeshes[i].visible = true;
@@ -441,6 +457,9 @@ export class BoardSlot {
 
     this.materials.trapPitMat.transparent = transparent;
     this.materials.trapPitMat.needsUpdate = true;
+
+    this.materials.blackHolePitMat.transparent = transparent;
+    this.materials.blackHolePitMat.needsUpdate = true;
   }
 
   setOpacityAndReveal(
@@ -479,6 +498,32 @@ export class BoardSlot {
     this.uniforms.uBallPos.value.set(x, z);
     this.uniforms.uBallActive.value = active;
     this.uniforms.uBallHeightFade.value = heightFade;
+  }
+
+  setBlackHole(x: number, z: number, radius: number, direction: number, age = 0): void {
+    this.uniforms.uBlackHolePos.value.set(x, z);
+    this.uniforms.uBlackHoleRadius.value = radius;
+    this.uniforms.uBlackHoleDir.value = direction < 0 ? -1.0 : 1.0;
+    this.uniforms.uBlackHoleAge.value = age;
+
+    if (radius > 0.001) {
+      this.blackHolePitMesh.position.set(x, -0.05, z);
+      const pitScale = radius + 0.01;
+      this.blackHolePitMesh.scale.set(pitScale, 1, pitScale);
+      this.blackHolePitMesh.visible = true;
+
+      this.blackHoleRingMesh.position.set(x, -0.022, z);
+      const ringScale = radius / BLACK_HOLE_MAX_RADIUS;
+      this.blackHoleRingMesh.scale.set(ringScale, 1, ringScale);
+      this.blackHoleRingMesh.visible = true;
+    } else {
+      this.blackHolePitMesh.visible = false;
+      this.blackHoleRingMesh.visible = false;
+    }
+  }
+
+  clearBlackHole(): void {
+    this.setBlackHole(0, 0, 0, -1, 0);
   }
 
   updateTrail(

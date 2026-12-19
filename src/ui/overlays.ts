@@ -2,6 +2,7 @@ export interface AppOverlays {
   canvas: HTMLCanvasElement;
   setReady: (ready: boolean) => void;
   setOrientationBlocked: (isLandscape: boolean) => void;
+  setCanGoBack: (canGoBack: boolean) => void;
   dispose: () => void;
 }
 
@@ -274,7 +275,31 @@ function setOverlayVisible(slot: OverlaySlot, nextVisible: boolean): void {
   }
 }
 
-export function createOverlays(root: HTMLElement, isMobile: boolean): AppOverlays {
+function createBackArrowSvg(): SVGSVGElement {
+  const svg = createSvgElement('svg', {
+    class: 'nav-back-btn__icon',
+    viewBox: '0 0 16 16',
+    width: '16',
+    height: '16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  const path = createSvgElement('path', {
+    d: 'M10 3.25L5.25 8L10 12.75M5.75 8H13',
+    stroke: 'currentColor',
+    'stroke-width': '1.6',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  });
+  svg.appendChild(path);
+  return svg;
+}
+
+export function createOverlays(
+  root: HTMLElement,
+  isMobile: boolean,
+  onBack: () => void,
+): AppOverlays {
   const shell = document.createElement('div');
   shell.className = 'maze-shell';
 
@@ -282,13 +307,52 @@ export function createOverlays(root: HTMLElement, isMobile: boolean): AppOverlay
   canvas.className = 'maze-canvas';
   shell.appendChild(canvas);
 
+  const backButton = document.createElement('button');
+  backButton.type = 'button';
+  backButton.className = 'nav-back-btn';
+  backButton.setAttribute('aria-label', 'Go back');
+  backButton.title = isMobile ? 'Back' : 'Back (Esc / Backspace)';
+  const backLabel = document.createElement('span');
+  backLabel.className = 'nav-back-btn__label';
+  backLabel.textContent = 'BACK';
+  backButton.append(createBackArrowSvg(), backLabel);
+
+  const onBackClick = () => {
+    backButton.blur();
+    onBack();
+  };
+  backButton.addEventListener('click', onBackClick);
+  shell.appendChild(backButton);
+
+  let canGoBack = false;
+  let ready = !isMobile;
+  let landscape = false;
+  const backSlot = initOverlaySlot(backButton, false);
+
+  const syncBackVisibility = () => {
+    const backVisible = canGoBack && ready && !landscape;
+    backButton.disabled = !backVisible;
+    backButton.tabIndex = backVisible ? 0 : -1;
+    setOverlayVisible(backSlot, backVisible);
+  };
+  syncBackVisibility();
+
   if (!isMobile) {
     root.replaceChildren(shell);
     return {
       canvas,
       setReady() {},
       setOrientationBlocked() {},
+      setCanGoBack(nextCanGoBack: boolean) {
+        canGoBack = nextCanGoBack;
+        syncBackVisibility();
+      },
       dispose() {
+        if (backSlot.hideTimer !== null) {
+          window.clearTimeout(backSlot.hideTimer);
+          backSlot.hideTimer = null;
+        }
+        backButton.removeEventListener('click', onBackClick);
         shell.remove();
       },
     };
@@ -342,14 +406,13 @@ export function createOverlays(root: HTMLElement, isMobile: boolean): AppOverlay
   shell.append(tapOverlay, orientationOverlay);
   root.replaceChildren(shell);
 
-  let ready = false;
-  let landscape = false;
   const tapSlot = initOverlaySlot(tapOverlay, true);
   const orientationSlot = initOverlaySlot(orientationOverlay, false);
 
   const syncVisibility = () => {
     setOverlayVisible(orientationSlot, landscape);
     setOverlayVisible(tapSlot, !landscape && !ready);
+    syncBackVisibility();
   };
 
   return {
@@ -362,7 +425,16 @@ export function createOverlays(root: HTMLElement, isMobile: boolean): AppOverlay
       landscape = nextLandscape;
       syncVisibility();
     },
+    setCanGoBack(nextCanGoBack: boolean) {
+      canGoBack = nextCanGoBack;
+      syncBackVisibility();
+    },
     dispose() {
+      if (backSlot.hideTimer !== null) {
+        window.clearTimeout(backSlot.hideTimer);
+        backSlot.hideTimer = null;
+      }
+      backButton.removeEventListener('click', onBackClick);
       if (tapSlot.hideTimer !== null) {
         window.clearTimeout(tapSlot.hideTimer);
         tapSlot.hideTimer = null;

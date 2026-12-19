@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { DROP_DISTANCE, REVEAL_RADIUS_MIN, REVEAL_RADIUS_SPAN } from './constants';
+import {
+  BLACK_HOLE_MAX_RADIUS,
+  BLACK_HOLE_OPEN_DURATION,
+  DROP_DISTANCE,
+  REVEAL_RADIUS_MIN,
+  REVEAL_RADIUS_SPAN,
+} from './constants';
 import {
   computeActiveOpacity,
+  computeBlackHoleRadius,
   computeNextOpacity,
   computeRevealRadius,
   getTransitionVisualIntensity,
@@ -34,5 +41,19 @@ describe('transition helpers', () => {
   it('damps fall visual intensity smoothly toward 0 on landing', () => {
     const decayed = stepFallVisualIntensity(0.8, -DROP_DISTANCE, 0, -DROP_DISTANCE, false, 0.25);
     expect(decayed).toBeLessThan(0.8);
+  });
+
+  it('expands black hole radius monotonically with cubic ease-out', () => {
+    expect(computeBlackHoleRadius(-0.1)).toBe(0);
+    expect(computeBlackHoleRadius(0)).toBe(0);
+    const quarter = computeBlackHoleRadius(BLACK_HOLE_OPEN_DURATION * 0.25);
+    const half = computeBlackHoleRadius(BLACK_HOLE_OPEN_DURATION * 0.5);
+    expect(quarter).toBeGreaterThan(0);
+    expect(half).toBeGreaterThan(quarter);
+    expect(computeBlackHoleRadius(BLACK_HOLE_OPEN_DURATION)).toBeCloseTo(BLACK_HOLE_MAX_RADIUS, 5);
+    expect(computeBlackHoleRadius(BLACK_HOLE_OPEN_DURATION * 2)).toBeCloseTo(
+      BLACK_HOLE_MAX_RADIUS,
+      5,
+    );
   });
 });

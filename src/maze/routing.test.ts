@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { levelHome, levelProjects, levelRetry } from './levels';
+import { compileMaze } from './compiledMaze';
+import { levelContact, levelHome, levelProjects, levelRetry, levelSkills } from './levels';
 import { generateMaze } from './generator';
 import {
   clearDynamicCache,
@@ -21,7 +22,7 @@ describe('maze routing helpers', () => {
     expect(projects.id).toBe('projects');
     expect(projects.path).toBe('/projects');
     expect(projects.map).toBe(levelProjects);
-    expect(projects.compiled.portals).toHaveLength(1);
+    expect(projects.compiled.portals).toHaveLength(0);
 
     const home = mazeFromPath('/');
     expect(home.id).toBe('home');
@@ -83,5 +84,24 @@ describe('maze routing helpers', () => {
     const endlessSlash = mazeFromPath('/endless/');
     expect(endlessSlash.id).toBe('endless');
     expect(endlessSlash.path).toMatch(/^\/endless\/[^/]+$/);
+  });
+
+  it('omits HOME portals across all static levels and leaves RETRY alone on levelRetry', () => {
+    for (const map of [levelHome, levelProjects, levelSkills, levelContact, levelRetry]) {
+      const compiled = compileMaze(map);
+      for (const portal of compiled.portals) {
+        expect(portal.destination).not.toBe('home');
+        expect(portal.label).not.toBe('HOME');
+      }
+    }
+
+    expect(compileMaze(levelProjects).portals).toHaveLength(0);
+    expect(compileMaze(levelSkills).portals).toHaveLength(0);
+    expect(compileMaze(levelContact).portals).toHaveLength(0);
+
+    const retryPortals = compileMaze(levelRetry).portals;
+    expect(retryPortals).toHaveLength(1);
+    expect(retryPortals[0].destination).toBe('endless/retry');
+    expect(retryPortals[0].label).toBe('RETRY');
   });
 });

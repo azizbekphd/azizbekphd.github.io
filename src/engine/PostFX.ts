@@ -86,6 +86,10 @@ uniform float uVignetteOffset;
 uniform float uVignetteDarkness;
 uniform float uNoiseOpacity;
 uniform float uTime;
+uniform vec2 uBlackHoleScreenUV;
+uniform float uBlackHoleStrength;
+uniform float uBlackHoleDir;
+uniform float uAspect;
 varying vec2 vUv;
 
 vec3 acesFilmic(vec3 x) {
@@ -112,21 +116,43 @@ float hash12(vec2 p) {
 
 void main() {
   vec2 centered = vUv - 0.5;
-  vec3 color;
+  vec2 sampleUv = vUv;
+  float chromaOffset = uChromaticOffset;
 
-  if (uChromaticOffset > 0.0001) {
-    float dist = length(centered);
-    float modWeight = smoothstep(0.12, 0.85, dist);
-    vec2 dir = dist > 0.0001 ? centered / dist : vec2(0.0);
-    vec2 shift = dir * (uChromaticOffset * modWeight);
-    color.r = texture2D(tScene, clamp(vUv + shift, 0.0, 1.0)).r;
-    color.g = texture2D(tScene, vUv).g;
-    color.b = texture2D(tScene, clamp(vUv - shift, 0.0, 1.0)).b;
-  } else {
-    color = texture2D(tScene, vUv).rgb;
+  if (uBlackHoleStrength > 0.001) {
+    vec2 aspectScale = vec2(uAspect, 1.0);
+    vec2 bhDelta = (vUv - uBlackHoleScreenUV) * aspectScale;
+    float bhDist = length(bhDelta);
+    float centerGuard = smoothstep(0.014, 0.052, bhDist);
+    float lensEnv = centerGuard * exp(-bhDist * 9.0) * uBlackHoleStrength;
+    float radialWarp = -0.042 * lensEnv;
+    float swirlAngle = uBlackHoleDir * 0.26 * lensEnv;
+    float cS = cos(swirlAngle);
+    float sS = sin(swirlAngle);
+    vec2 rotated = vec2(
+      bhDelta.x * cS - bhDelta.y * sS,
+      bhDelta.x * sS + bhDelta.y * cS
+    );
+    vec2 radialDir = bhDist > 0.0001 ? bhDelta / bhDist : vec2(0.0);
+    vec2 warpedDelta = rotated + radialDir * radialWarp;
+    sampleUv = clamp(uBlackHoleScreenUV + warpedDelta / aspectScale, 0.0, 1.0);
+    chromaOffset += 0.015 * lensEnv;
   }
 
-  vec3 bloom = texture2D(tBloom, vUv).rgb;
+  vec3 color;
+  if (chromaOffset > 0.0001) {
+    float dist = length(centered);
+    float modWeight = uBlackHoleStrength > 0.001 ? max(smoothstep(0.12, 0.85, dist), 0.35 * uBlackHoleStrength) : smoothstep(0.12, 0.85, dist);
+    vec2 dir = dist > 0.0001 ? centered / dist : vec2(0.0);
+    vec2 shift = dir * (chromaOffset * modWeight);
+    color.r = texture2D(tScene, clamp(sampleUv + shift, 0.0, 1.0)).r;
+    color.g = texture2D(tScene, sampleUv).g;
+    color.b = texture2D(tScene, clamp(sampleUv - shift, 0.0, 1.0)).b;
+  } else {
+    color = texture2D(tScene, sampleUv).rgb;
+  }
+
+  vec3 bloom = texture2D(tBloom, sampleUv).rgb;
   color += bloom * uBloomIntensity;
 
   color = linearToSRGB(acesFilmic(color));
@@ -212,7 +238,7 @@ export class PostFX {
     this.quadGeo = new THREE.BufferGeometry();
     this.quadGeo.setAttribute(
       'position',
-      new THREE.BufferAttribute(new Float32Array([-1, -1, 3, -1, -1, 3]), 2),
+      new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3),
     );
 
     this.brightMat = new THREE.ShaderMaterial({
@@ -263,6 +289,10 @@ export class PostFX {
         uVignetteDarkness: { value: IDLE_VIGNETTE_DARKNESS },
         uNoiseOpacity: { value: IDLE_NOISE_OPACITY },
         uTime: { value: 0 },
+        uBlackHoleScreenUV: { value: new THREE.Vector2(0.5, 0.5) },
+        uBlackHoleStrength: { value: 0 },
+        uBlackHoleDir: { value: -1 },
+        uAspect: { value: 1 },
       },
       depthTest: false,
       depthWrite: false,
@@ -292,6 +322,7 @@ export class PostFX {
 
     this.pixelWidth = pw;
     this.pixelHeight = ph;
+    this.compositeMat.uniforms.uAspect.value = pw / ph;
 
     this.sceneTarget.setSize(pw, ph);
     this.down0.setSize(Math.max(1, pw >> 2), Math.max(1, ph >> 2));
@@ -301,8 +332,18 @@ export class PostFX {
     this.up0.setSize(Math.max(1, pw >> 2), Math.max(1, ph >> 2));
   }
 
-  render(scene: THREE.Scene, camera: THREE.Camera, fxIntensity: number, elapsedTime: number): void {
+  render(
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+    fxIntensity: number,
+    elapsedTime: number,
+    bhScreenX = 0.5,
+    bhScreenY = 0.5,
+    bhStrength = 0,
+    bhDir = -1,
+  ): void {
     const t = fxIntensity < 0 ? 0 : fxIntensity > 1 ? 1 : fxIntensity;
+    const bhS = bhStrength < 0 ? 0 : bhStrength > 1 ? 1 : bhStrength;
 
     // 1. Render scene into MSAA linear HDR target
     this.renderer.setRenderTarget(this.sceneTarget);
@@ -338,11 +379,15 @@ export class PostFX {
     const cu = this.compositeMat.uniforms;
     cu.tScene.value = this.sceneTarget.texture;
     cu.tBloom.value = this.up0.texture;
-    cu.uBloomIntensity.value = IDLE_BLOOM + (PEAK_BLOOM - IDLE_BLOOM) * t;
+    cu.uBloomIntensity.value = IDLE_BLOOM + (PEAK_BLOOM - IDLE_BLOOM) * t + 0.55 * bhS;
     cu.uChromaticOffset.value = PEAK_CHROMATIC_OFFSET * t;
-    cu.uVignetteDarkness.value = IDLE_VIGNETTE_DARKNESS + (PEAK_VIGNETTE_DARKNESS - IDLE_VIGNETTE_DARKNESS) * t;
+    cu.uVignetteDarkness.value =
+      IDLE_VIGNETTE_DARKNESS + (PEAK_VIGNETTE_DARKNESS - IDLE_VIGNETTE_DARKNESS) * t + 0.30 * bhS;
     cu.uNoiseOpacity.value = IDLE_NOISE_OPACITY + (PEAK_NOISE_OPACITY - IDLE_NOISE_OPACITY) * t;
     cu.uTime.value = elapsedTime;
+    cu.uBlackHoleScreenUV.value.set(bhScreenX, bhScreenY);
+    cu.uBlackHoleStrength.value = bhS;
+    cu.uBlackHoleDir.value = bhDir < 0 ? -1 : 1;
     this.runQuadPass(this.compositeMat, null);
   }
 

@@ -37,6 +37,28 @@ function createShaftCupGeometry(
   return new THREE.LatheGeometry(points, segments);
 }
 
+function createBlackHoleFunnelGeometry(
+  radius: number,
+  depth: number,
+  segments = 48,
+): THREE.LatheGeometry {
+  // Curved throat profile in top-to-bottom-to-center order keeps inward walls visible from overhead
+  const steps: readonly [number, number][] = [
+    [1.0, -0.005],
+    [0.95, -0.10],
+    [0.86, -0.22],
+    [0.74, -0.35],
+    [0.60, -0.49],
+    [0.45, -0.63],
+    [0.31, -0.76],
+    [0.18, -0.87],
+    [0.08, -0.95],
+    [0.0, -1.0],
+  ];
+  const points = steps.map(([rFrac, yFrac]) => new THREE.Vector2(radius * rFrac, depth * yFrac));
+  return new THREE.LatheGeometry(points, segments);
+}
+
 export class SharedGeometries {
   readonly wallBox: THREE.BoxGeometry;
   readonly floorPlane: THREE.PlaneGeometry;
@@ -49,6 +71,8 @@ export class SharedGeometries {
   readonly trapPit: THREE.LatheGeometry;
   readonly trapDoor: THREE.CylinderGeometry;
   readonly trapRing: THREE.RingGeometry;
+  readonly blackHolePit: THREE.LatheGeometry;
+  readonly blackHoleRing: THREE.PlaneGeometry;
   readonly labelPlane: THREE.PlaneGeometry;
   readonly ballSphere: THREE.SphereGeometry;
 
@@ -94,6 +118,11 @@ export class SharedGeometries {
     this.trapRing = new THREE.RingGeometry(0.432, 0.494, 36);
     this.trapRing.rotateX(-Math.PI / 2);
 
+    this.blackHolePit = createBlackHoleFunnelGeometry(1.0, 2.6, 48);
+
+    this.blackHoleRing = new THREE.PlaneGeometry(3.6, 3.6);
+    this.blackHoleRing.rotateX(-Math.PI / 2);
+
     this.labelPlane = new THREE.PlaneGeometry(1, 1);
     this.labelPlane.rotateX(-Math.PI / 2);
 
@@ -112,6 +141,8 @@ export class SharedGeometries {
     this.trapPit.dispose();
     this.trapDoor.dispose();
     this.trapRing.dispose();
+    this.blackHolePit.dispose();
+    this.blackHoleRing.dispose();
     this.labelPlane.dispose();
     this.ballSphere.dispose();
   }

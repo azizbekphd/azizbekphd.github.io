@@ -12,7 +12,6 @@ export const KNOWN_PORTAL_LABELS = [
   'SKILLS',
   'CONTACT',
   'ENDLESS',
-  'HOME',
   'NEXT',
   'RETRY',
 ] as const;

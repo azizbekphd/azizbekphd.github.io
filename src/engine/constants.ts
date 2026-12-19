@@ -9,6 +9,12 @@ export const PORTAL_TRIGGER_Y = -0.42;
 export const TRAP_HOLE_RADIUS = 0.45;
 export const TRAP_TRIGGER_Y = -0.60;
 
+export const BLACK_HOLE_MAX_RADIUS = 0.45;
+export const BLACK_HOLE_WALL_CLEARANCE = 0.47;
+export const BLACK_HOLE_OPEN_DURATION = 0.32;
+export const BLACK_HOLE_MAX_CAPTURE_SECONDS = 0.72;
+export const BLACK_HOLE_CAMERA_FOV_PULL = -2.8;
+
 export const DROP_DISTANCE = 28.0;
 
 export const FIXED_DT = 1 / 240;

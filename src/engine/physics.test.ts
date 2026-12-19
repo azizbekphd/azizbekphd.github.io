@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { compileMaze } from '../maze/compiledMaze';
 import { generateMaze } from '../maze/generator';
+import { levelRetry } from '../maze/levels';
+import { resolvePortalDestination } from '../maze/routing';
 import { TILE_VOID } from '../maze/tileConstants';
-import { BALL_RADIUS, DROP_DISTANCE, GRAVITY_Y } from './constants';
-import { MazePhysics } from './physics';
+import {
+  BALL_RADIUS,
+  BLACK_HOLE_WALL_CLEARANCE,
+  DROP_DISTANCE,
+  GRAVITY_Y,
+} from './constants';
+import { computeBlackHoleCenter, MazePhysics } from './physics';
+import { computeBlackHoleRadius } from './transition';
 
 function stepDuration(
   physics: MazePhysics,
@@ -331,5 +339,99 @@ describe('MazePhysics', () => {
     // Void cell starts at x = 0.5, so ball center must remain <= 0.5 - BALL_RADIUS
     expect(physics.x).toBeLessThanOrEqual(0.5 - BALL_RADIUS + 1e-4);
     expect(physics.x).toBeGreaterThan(-0.5);
+  });
+
+  it('nudges black hole center away from walls/corners while keeping open centers exact', () => {
+    const maze = compileMaze([
+      [1, 1, 1, 1, 1],
+      [1, 0, 0, 0, 1],
+      [1, 0, 9, 0, 1],
+      [1, 0, 0, 0, 1],
+      [1, 1, 1, 1, 1],
+    ]);
+
+    // Open center stays untouched
+    const [openX, openZ] = computeBlackHoleCenter(maze, 0, 0);
+    expect(openX).toBeCloseTo(0, 5);
+    expect(openZ).toBeCloseTo(0, 5);
+
+    // Near top-right corner walls (inner edges at x = +1.5, z = -1.5)
+    const [cornerX, cornerZ] = computeBlackHoleCenter(maze, 1.35, -1.35);
+    expect(cornerX).toBeLessThanOrEqual(1.5 - BLACK_HOLE_WALL_CLEARANCE + 1e-4);
+    expect(cornerZ).toBeGreaterThanOrEqual(-1.5 + BLACK_HOLE_WALL_CLEARANCE - 1e-4);
+  });
+
+  it('captures an offset wall-adjacent ball into the expanding black hole and drops into fall phase', () => {
+    const maze = compileMaze([
+      [1, 1, 1],
+      [1, 9, 1],
+      [1, 1, 1],
+    ]);
+    const physics = new MazePhysics();
+    // Place ball pressed near right wall inside 1-wide corridor (wall at x = +0.5)
+    physics.resetAt(0.2, BALL_RADIUS, 0);
+    physics.vx = 2.0;
+
+    const [bhX, bhZ] = computeBlackHoleCenter(maze, physics.x, physics.z);
+    let elapsed = 0;
+    let enteredFall = false;
+    const dt = 1 / 60;
+
+    for (let i = 0; i < 40; i++) {
+      elapsed += dt;
+      const bhRadius = computeBlackHoleRadius(elapsed);
+      const res = physics.step(dt, {
+        maze,
+        phase: 'blackhole',
+        controlsEnabled: false,
+        isMobile: false,
+        targetGravityX: 80, // Player tilt ignored during inevitable capture
+        targetGravityY: GRAVITY_Y,
+        targetGravityZ: 0,
+        trapProgress: 0,
+        trapPhysicsOpen: false,
+        transitionTargetX: bhX,
+        transitionTargetZ: bhZ,
+        blackHoleX: bhX,
+        blackHoleZ: bhZ,
+        blackHoleRadius: bhRadius,
+      });
+      expect(Number.isFinite(physics.x)).toBe(true);
+      expect(Number.isFinite(physics.y)).toBe(true);
+      expect(Number.isFinite(physics.z)).toBe(true);
+      if (res.enteredFall) {
+        enteredFall = true;
+        break;
+      }
+    }
+
+    expect(enteredFall).toBe(true);
+    expect(physics.y).toBeLessThanOrEqual(-0.42);
+    expect(Math.hypot(physics.x - bhX, physics.z - bhZ)).toBeLessThan(0.25);
+  });
+
+  it('rolls from START in levelRetry into RETRY portal and resolves back to the same endless seed', () => {
+    const maze = compileMaze(levelRetry);
+    const physics = new MazePhysics();
+    physics.resetAt(maze.startX, BALL_RADIUS, maze.startZ);
+
+    const { lastTrigger } = stepDuration(physics, 1.0, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: -25,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+
+    expect(lastTrigger?.kind).toBe('portal');
+    expect(lastTrigger?.destination).toBe('endless/retry');
+    const target = resolvePortalDestination(lastTrigger!.destination!, '/endless/abc/retry');
+    expect(target.path).toBe('/endless/abc');
   });
 });

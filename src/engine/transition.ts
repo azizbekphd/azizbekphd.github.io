@@ -1,4 +1,6 @@
 import {
+  BLACK_HOLE_MAX_RADIUS,
+  BLACK_HOLE_OPEN_DURATION,
   DROP_DISTANCE,
   FALL_VISUAL_DAMP_DOWN,
   FALL_VISUAL_DAMP_UP,
@@ -7,7 +9,7 @@ import {
   TRANSITION_LANDING_SOFT_RANGE,
 } from './constants';
 
-export type TransitionPhase = 'idle' | 'falling' | 'handoff';
+export type TransitionPhase = 'idle' | 'blackhole' | 'falling' | 'handoff';
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -47,6 +49,12 @@ export function computeNextOpacity(ballY: number, targetY: number): number {
 
 export function computeRevealRadius(nextOpacity: number): number {
   return REVEAL_RADIUS_MIN + nextOpacity * REVEAL_RADIUS_SPAN;
+}
+
+export function computeBlackHoleRadius(elapsedSeconds: number): number {
+  const t = clamp01(elapsedSeconds / BLACK_HOLE_OPEN_DURATION);
+  const inv = 1 - t;
+  return BLACK_HOLE_MAX_RADIUS * (1 - inv * inv * inv);
 }
 
 export function stepFallVisualIntensity(

@@ -7,6 +7,7 @@ import {
 } from '../maze/compiledMaze';
 import {
   BALL_RADIUS,
+  BLACK_HOLE_WALL_CLEARANCE,
   DROP_DISTANCE,
   FIXED_DT,
   GRAVITY_LERP_IDLE_DESKTOP_60,
@@ -45,10 +46,15 @@ export interface PhysicsStepParams {
   trapPhysicsOpen: boolean;
   transitionTargetX: number;
   transitionTargetZ: number;
+  blackHoleX?: number;
+  blackHoleZ?: number;
+  blackHoleRadius?: number;
+  blackHoleDir?: number;
 }
 
 export interface PhysicsStepResult {
   trigger: PhysicsTriggerEvent | null;
+  enteredFall: boolean;
   enteredHandoff: boolean;
   landed: boolean;
   substeps: number;
@@ -61,8 +67,75 @@ const PORTAL_SUCTION_HORIZ = 18.0;
 const PORTAL_SUCTION_VERT = -2.5;
 const TRAP_SUCTION_HORIZ = 30.0;
 const TRAP_SUCTION_VERT = -6.0;
+const BLACK_HOLE_SUCTION_HORIZ = 68.0;
+const BLACK_HOLE_SUCTION_VERT = -105.0;
+const BLACK_HOLE_SWIRL_ACCEL = 18.0;
 const HANDOFF_ENTER_HEIGHT = 2.5;
 const TRAP_ANTI_ELEVATION_Y = -0.15;
+
+function isWallCell(maze: CompiledMaze, gx: number, gz: number): boolean {
+  if (gx < 0 || gx >= maze.width || gz < 0 || gz >= maze.height) return true;
+  const cell = maze.cells[gz * maze.width + gx];
+  return cell === CELL_WALL || cell === CELL_VOID;
+}
+
+export function computeBlackHoleCenter(
+  maze: CompiledMaze,
+  x: number,
+  z: number,
+  clearance = BLACK_HOLE_WALL_CLEARANCE,
+): [number, number] {
+  let cx = x;
+  let cz = z;
+  const rSq = clearance * clearance;
+
+  const resolvePass = (facesOnly: boolean): void => {
+    const baseGX = Math.floor(cx + maze.halfWidth);
+    const baseGZ = Math.floor(cz + maze.halfHeight);
+    for (let dz = -1; dz <= 1; dz++) {
+      const gz = baseGZ + dz;
+      for (let dx = -1; dx <= 1; dx++) {
+        const gx = baseGX + dx;
+        if (!isWallCell(maze, gx, gz)) continue;
+
+        const minX = gx - maze.halfWidth;
+        const maxX = minX + 1.0;
+        const minZ = gz - maze.halfHeight;
+        const maxZ = minZ + 1.0;
+
+        const closestX = cx < minX ? minX : cx > maxX ? maxX : cx;
+        const closestZ = cz < minZ ? minZ : cz > maxZ ? maxZ : cz;
+        const diffX = cx - closestX;
+        const diffZ = cz - closestZ;
+        if (facesOnly && Math.abs(diffX) >= 1e-7 && Math.abs(diffZ) >= 1e-7) continue;
+
+        const distSq = diffX * diffX + diffZ * diffZ;
+        if (distSq >= rSq) continue;
+
+        if (distSq < 1e-12) {
+          const penLeft = cx - minX;
+          const penRight = maxX - cx;
+          const penTop = cz - minZ;
+          const penBottom = maxZ - cz;
+          const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+          if (minPen === penLeft) cx -= minPen + clearance;
+          else if (minPen === penRight) cx += minPen + clearance;
+          else if (minPen === penTop) cz -= minPen + clearance;
+          else cz += minPen + clearance;
+        } else {
+          const dist = Math.sqrt(distSq);
+          const pen = clearance - dist;
+          cx += (diffX / dist) * pen;
+          cz += (diffZ / dist) * pen;
+        }
+      }
+    }
+  };
+
+  resolvePass(true);
+  resolvePass(false);
+  return [cx, cz];
+}
 
 export class MazePhysics {
   x = 0;
@@ -187,6 +260,7 @@ export class MazePhysics {
     this.accumulator += clampedDt;
 
     let trigger: PhysicsTriggerEvent | null = null;
+    let enteredFall = false;
     let enteredHandoff = false;
     let landed = false;
     let substeps = 0;
@@ -211,6 +285,12 @@ export class MazePhysics {
         if (event && !trigger) {
           trigger = event;
         }
+      } else if (currentPhase === 'blackhole') {
+        const res = this.stepBlackHoleSubstep(FIXED_DT, params);
+        if (res.enteredFall) {
+          enteredFall = true;
+          break;
+        }
       } else {
         const res = this.stepTransitionSubstep(FIXED_DT, currentPhase, params);
         if (res.enteredHandoff) {
@@ -224,7 +304,7 @@ export class MazePhysics {
       }
     }
 
-    return { trigger, enteredHandoff, landed, substeps };
+    return { trigger, enteredFall, enteredHandoff, landed, substeps };
   }
 
   private stepIdleSubstep(dt: number, params: PhysicsStepParams): PhysicsTriggerEvent | null {
@@ -342,7 +422,7 @@ export class MazePhysics {
       const gz = baseGZ + dz;
       for (let dx = -1; dx <= 1; dx++) {
         const gx = baseGX + dx;
-        if (!this.isWallCell(maze, gx, gz)) continue;
+        if (!isWallCell(maze, gx, gz)) continue;
 
         const minX = gx - maze.halfWidth;
         const maxX = minX + 1.0;
@@ -369,7 +449,7 @@ export class MazePhysics {
       const gz = baseGZ + dz;
       for (let dx = -1; dx <= 1; dx++) {
         const gx = baseGX + dx;
-        if (!this.isWallCell(maze, gx, gz)) continue;
+        if (!isWallCell(maze, gx, gz)) continue;
 
         const minX = gx - maze.halfWidth;
         const maxX = minX + 1.0;
@@ -387,12 +467,6 @@ export class MazePhysics {
         this.pushOutWallContact(diffX, diffZ, distSq, minX, maxX, minZ, maxZ);
       }
     }
-  }
-
-  private isWallCell(maze: CompiledMaze, gx: number, gz: number): boolean {
-    if (gx < 0 || gx >= maze.width || gz < 0 || gz >= maze.height) return true;
-    const cell = maze.cells[gz * maze.width + gx];
-    return cell === CELL_WALL || cell === CELL_VOID;
   }
 
   private pushOutWallContact(
@@ -465,6 +539,10 @@ export class MazePhysics {
       }
     }
 
+    this.resolveCircularOpeningAndFloor(holeCX, holeCZ, rHole);
+  }
+
+  private resolveCircularOpeningAndFloor(holeCX: number, holeCZ: number, rHole: number): void {
     if (rHole > 0) {
       const relX = this.x - holeCX;
       const relZ = this.z - holeCZ;
@@ -478,12 +556,16 @@ export class MazePhysics {
 
         if (distSq < BALL_RADIUS * BALL_RADIUS && distSq > 1e-10) {
           const dist = Math.sqrt(distSq);
-          // d is guaranteed >= rHole - BALL_RADIUS >= 0.10 whenever distSq < BALL_RADIUS^2
-          const rx = relX / d;
-          const rz = relZ / d;
-          const nx = -rx * (radialGap / dist);
-          const ny = dy / dist;
-          const nz = -rz * (radialGap / dist);
+          let nx = 0;
+          let ny = 1;
+          let nz = 0;
+          if (d > 1e-6) {
+            const rx = relX / d;
+            const rz = relZ / d;
+            nx = -rx * (radialGap / dist);
+            ny = dy / dist;
+            nz = -rz * (radialGap / dist);
+          }
           const penetration = BALL_RADIUS - dist;
 
           this.x += nx * penetration;
@@ -502,7 +584,7 @@ export class MazePhysics {
       }
     }
 
-    // Solid floor support (guarded against elevating a ball that already entered a trap shaft)
+    // Solid floor support (guarded against elevating a ball that already entered a trap/black-hole shaft)
     if (this.y < BALL_RADIUS && this.y > TRAP_ANTI_ELEVATION_Y) {
       this.y = BALL_RADIUS;
       if (this.vy < 0) {
@@ -580,6 +662,60 @@ export class MazePhysics {
     }
 
     return null;
+  }
+
+  private stepBlackHoleSubstep(
+    dt: number,
+    params: PhysicsStepParams,
+  ): { enteredFall: boolean } {
+    const gFactor = expLerpFactor(GRAVITY_LERP_TRANSITION_60, dt);
+    this.gx += (0 - this.gx) * gFactor;
+    this.gy += (GRAVITY_Y - this.gy) * gFactor;
+    this.gz += (0 - this.gz) * gFactor;
+
+    const bhX = params.blackHoleX ?? this.x;
+    const bhZ = params.blackHoleZ ?? this.z;
+    const bhRadius = params.blackHoleRadius ?? 0;
+    const swirlDir = (params.blackHoleDir ?? -1) < 0 ? -1 : 1;
+
+    const toX = bhX - this.x;
+    const toZ = bhZ - this.z;
+    const dist = Math.hypot(toX, toZ);
+    if (dist > 1e-5) {
+      const rx = toX / dist;
+      const rz = toZ / dist;
+      this.vx += rx * BLACK_HOLE_SUCTION_HORIZ * dt;
+      this.vz += rz * BLACK_HOLE_SUCTION_HORIZ * dt;
+
+      const swirlScale = Math.min(1, dist / 0.22) * swirlDir;
+      this.vx += rz * BLACK_HOLE_SWIRL_ACCEL * swirlScale * dt;
+      this.vz += -rx * BLACK_HOLE_SWIRL_ACCEL * swirlScale * dt;
+    }
+
+    this.vy += this.gy * dt;
+    if (bhRadius > 0.38 && dist < bhRadius * 0.92) {
+      this.vy += BLACK_HOLE_SUCTION_VERT * dt;
+    }
+
+    const horizDamp = Math.exp(-5.5 * dt);
+    this.vx *= horizDamp;
+    this.vz *= horizDamp;
+
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    this.z += this.vz * dt;
+
+    if (this.y + BALL_RADIUS > -0.05) {
+      this.resolveWallCollisions(params.maze);
+    }
+
+    this.resolveCircularOpeningAndFloor(bhX, bhZ, bhRadius);
+
+    if (Math.abs(this.y - BALL_RADIUS) < 0.03) {
+      this.integrateRollingRotation(dt);
+    }
+
+    return { enteredFall: this.y <= PORTAL_TRIGGER_Y };
   }
 
   private stepTransitionSubstep(

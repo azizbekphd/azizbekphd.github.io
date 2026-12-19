@@ -47,7 +47,7 @@ describe('generateMaze', () => {
     expect(starts[0]).toEqual([1, 1]);
   });
 
-  it('places both NEXT and HOME portals and traps', () => {
+  it('places NEXT portal and traps without a HOME portal', () => {
     const maze = generateMaze('portal-check');
     let hasNext = false;
     let hasHome = false;
@@ -63,7 +63,7 @@ describe('generateMaze', () => {
     });
 
     expect(hasNext).toBe(true);
-    expect(hasHome).toBe(true);
+    expect(hasHome).toBe(false);
     expect(trapCount).toBeGreaterThan(0);
   });
 });

@@ -20,6 +20,10 @@ export interface SlotRevealUniforms {
   uTrailBounds: { value: THREE.Vector4 };
   uImpactPos: { value: THREE.Vector2 };
   uImpactState: { value: THREE.Vector2 };
+  uBlackHolePos: { value: THREE.Vector2 };
+  uBlackHoleRadius: { value: number };
+  uBlackHoleDir: { value: number };
+  uBlackHoleAge: { value: number };
   uClosedColor: { value: THREE.Color };
   uWarnColor: { value: THREE.Color };
   uOpenColor: { value: THREE.Color };
@@ -35,6 +39,8 @@ export type SlotMaterialKind =
   | 'portalRing'
   | 'trapRing'
   | 'trapDoor'
+  | 'blackHolePit'
+  | 'blackHoleRing'
   | 'label';
 
 export interface SlotMaterialOptions {
@@ -54,6 +60,8 @@ export interface SlotMaterials {
   trapDoorMat: THREE.MeshLambertMaterial;
   portalRingMat: THREE.MeshBasicMaterial;
   trapRingMat: THREE.MeshBasicMaterial;
+  blackHolePitMat: THREE.MeshBasicMaterial;
+  blackHoleRingMat: THREE.MeshBasicMaterial;
   labelMats: THREE.MeshBasicMaterial[];
   labelLocalXZUniforms: { value: THREE.Vector2 }[];
 }
@@ -82,6 +90,10 @@ export function createSlotUniforms(): SlotRevealUniforms {
     uTrailBounds: { value: new THREE.Vector4(1e6, 1e6, -1e6, -1e6) },
     uImpactPos: { value: new THREE.Vector2(0, 0) },
     uImpactState: { value: new THREE.Vector2(1.0, 0.0) },
+    uBlackHolePos: { value: new THREE.Vector2(0, 0) },
+    uBlackHoleRadius: { value: 0.0 },
+    uBlackHoleDir: { value: -1.0 },
+    uBlackHoleAge: { value: 0.0 },
     uClosedColor: { value: new THREE.Color('#00ccff') },
     uWarnColor: { value: new THREE.Color('#ffaa00') },
     uOpenColor: { value: new THREE.Color('#ff3b00') },
@@ -145,7 +157,9 @@ function patchSlotMaterial<
       kind === 'trapPit' ||
       kind === 'portalRing' ||
       kind === 'trapRing' ||
-      kind === 'trapDoor';
+      kind === 'trapDoor' ||
+      kind === 'blackHolePit' ||
+      kind === 'blackHoleRing';
 
     let vertExtraDecl = 'varying vec2 vRevealCellXZ;\n';
     if (needsLocalPos) {
@@ -252,6 +266,10 @@ function patchSlotMaterial<
         uniform vec4 uTrailBounds;
         uniform vec2 uImpactPos;
         uniform vec2 uImpactState;
+        uniform vec2 uBlackHolePos;
+        uniform float uBlackHoleRadius;
+        uniform float uBlackHoleDir;
+        uniform float uBlackHoleAge;
         varying vec4 vWallEdges;
         varying vec4 vWallCorners;
         ${SURFACE_NOISE_GLSL}
@@ -271,6 +289,10 @@ function patchSlotMaterial<
         uniform float uBallActive;
         uniform vec2 uImpactPos;
         uniform vec2 uImpactState;
+        uniform vec2 uBlackHolePos;
+        uniform float uBlackHoleRadius;
+        uniform float uBlackHoleDir;
+        uniform float uBlackHoleAge;
         varying vec4 vWallEdges;
         varying vec4 vWallCorners;
         varying vec3 vLocalNormal;
@@ -281,12 +303,18 @@ function patchSlotMaterial<
       `;
     } else if (kind === 'portalPit' || kind === 'portalRing') {
       fragUniformDecl += 'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\n';
+    } else if (kind === 'bevel') {
+      fragUniformDecl +=
+        'uniform vec2 uBlackHolePos;\nuniform float uBlackHoleRadius;\nuniform float uBlackHoleDir;\n';
+    } else if (kind === 'blackHolePit' || kind === 'blackHoleRing') {
+      fragUniformDecl +=
+        'uniform float uTime;\nuniform vec2 uBlackHolePos;\nuniform float uBlackHoleRadius;\nuniform float uBlackHoleDir;\nuniform float uBlackHoleAge;\n';
     } else if (kind === 'trapPit') {
       fragUniformDecl +=
         'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform float uTrapProgress;\nuniform vec3 uOpenColor;\n';
     } else if (kind === 'trapDoor') {
       fragUniformDecl +=
-        'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform float uTrapProgress;\nuniform float uTrapWarning;\nuniform vec3 uClosedColor;\nuniform vec3 uWarnColor;\nuniform vec3 uOpenColor;\nvarying vec2 vSlideDir;\n';
+        'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform float uTrapProgress;\nuniform float uTrapWarning;\nuniform vec2 uBlackHolePos;\nuniform float uBlackHoleRadius;\nuniform float uBlackHoleDir;\nuniform vec3 uClosedColor;\nuniform vec3 uWarnColor;\nuniform vec3 uOpenColor;\nvarying vec2 vSlideDir;\n';
     } else if (kind === 'trapRing') {
       fragUniformDecl +=
         'uniform float uTime;\nuniform float uTrapAngle;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform float uTrapProgress;\nuniform float uTrapWarning;\nuniform vec3 uClosedColor;\nuniform vec3 uWarnColor;\nuniform vec3 uOpenColor;\n';
@@ -329,6 +357,12 @@ function patchSlotMaterial<
 
             float centerLift = 1.0 + 0.015 * ( 1.0 - smoothstep( 0.0, 0.45, length( vLocalPos.xz ) ) );
             diffuseColor.rgb *= tileTone * grainTone * groutShade * chamferLift * centerLift;
+
+            if ( uBlackHoleRadius > 0.001 ) {
+              float bhDist = distance( vRevealCellXZ + vLocalPos.xz, uBlackHolePos );
+              float warpZone = smoothstep( uBlackHoleRadius, uBlackHoleRadius + 0.72, bhDist );
+              diffuseColor.rgb *= mix( 0.02, 1.0, warpZone > 0.0001 ? pow( warpZone, 1.4 ) : 0.0 );
+            }
           }`,
         )
         .replace(
@@ -417,6 +451,40 @@ function patchSlotMaterial<
               float floorRipple = ( ringBand * ( 0.10 + 0.34 * floorGrout ) + ringCore * ( 0.14 + 0.42 * floorGrout ) ) * impFade;
               vec3 rippleCol = mix( vec3( 0.14, 0.78, 1.0 ), vec3( 0.80, 0.96, 1.0 ), ringCore * 0.65 );
               totalEmissiveRadiance += rippleCol * floorRipple;
+            }
+
+            if ( uBlackHoleRadius > 0.001 ) {
+              vec2 bhRel = floorBoardXZ - uBlackHolePos;
+              float bhDist = length( bhRel );
+              float bhSpan = 1.0 - smoothstep( uBlackHoleRadius, uBlackHoleRadius + 1.35, bhDist );
+              float bhRim = 1.0 - smoothstep( 0.0, 0.28, max( bhDist - uBlackHoleRadius, 0.0 ) );
+              float bhAngle = atan( bhRel.y, bhRel.x );
+              float swirlDir = uBlackHoleDir < 0.0 ? -1.0 : 1.0;
+              float bhSwirl = 0.5 + 0.5 * sin( bhAngle * 3.0 + swirlDir * ( bhDist * 10.5 - uTime * 6.4 ) );
+              float bhFine = 0.5 + 0.5 * sin( bhAngle * 5.0 + swirlDir * ( bhDist * 16.0 - uTime * 4.2 ) );
+              float bhBand = bhSpan * bhSpan * ( 0.40 + 0.42 * bhSwirl + 0.18 * bhFine );
+
+              vec3 bhBackCol = mix( vec3( 0.32, 0.06, 1.05 ), vec3( 0.95, 0.16, 1.15 ), bhSwirl * 0.72 + bhFine * 0.28 );
+              vec3 bhFwdCol = mix( vec3( 0.04, 0.28, 1.15 ), vec3( 0.08, 1.05, 1.35 ), bhSwirl * 0.72 + bhFine * 0.28 );
+              vec3 bhCol = uBlackHoleDir < 0.0 ? bhBackCol : bhFwdCol;
+              vec3 bhHotCore = uBlackHoleDir < 0.0 ? vec3( 3.4, 2.5, 4.2 ) : vec3( 2.4, 3.7, 4.3 );
+
+              float bhGlow = bhBand * ( 0.62 + 1.08 * floorGrout ) + bhRim * ( 0.58 + 0.85 * floorGrout );
+              totalEmissiveRadiance += mix( bhCol, bhHotCore, bhRim * 0.38 ) * bhGlow;
+
+              if ( uBlackHoleAge < 0.55 ) {
+                float shockNorm = clamp( uBlackHoleAge / 0.55, 0.0, 1.0 );
+                float shockInv = 1.0 - shockNorm;
+                float shockEase = 1.0 - shockInv * shockInv * shockInv;
+                float shockR = uBlackHoleRadius * 0.65 + shockEase * 2.55;
+                float shockDelta = abs( bhDist - shockR );
+                float shockBand = 1.0 - smoothstep( 0.02, 0.26, shockDelta );
+                float shockCore = 1.0 - smoothstep( 0.0, 0.075, shockDelta );
+                float shockFade = shockInv * shockInv;
+                float shockEnergy = ( shockBand * ( 0.34 + 0.78 * floorGrout ) + shockCore * ( 0.62 + 1.15 * floorGrout ) ) * shockFade;
+                vec3 shockCol = mix( bhCol * 1.45, bhHotCore, shockCore * 0.62 );
+                totalEmissiveRadiance += shockCol * shockEnergy;
+              }
             }
           }`,
         )
@@ -572,6 +640,12 @@ function patchSlotMaterial<
             float deckTone = wallIsTop > 0.5 ? mix( 0.58, 0.78, wallBevelMask ) : 0.68;
 
             diffuseColor.rgb *= vec3( 0.88, 0.94, 1.04 ) * brushTone * deckTone * panelShade;
+
+            if ( uBlackHoleRadius > 0.001 ) {
+              float bhWallDist = distance( fragWorldXZ, uBlackHolePos );
+              float bhWellDark = smoothstep( uBlackHoleRadius, uBlackHoleRadius + 0.95, bhWallDist );
+              diffuseColor.rgb *= mix( 0.45, 1.0, bhWellDark );
+            }
           }`,
         )
         .replace(
@@ -665,6 +739,36 @@ function patchSlotMaterial<
               float wallImpEnergy = ( ringBand * 0.42 + ringCore * 0.90 + pointFlash * 0.85 ) * impFade * wallSurfaceWeight;
               vec3 impCol = mix( vec3( 0.16, 0.82, 1.0 ), vec3( 0.88, 0.98, 1.0 ), clamp( ringCore + pointFlash, 0.0, 1.0 ) * 0.72 );
               totalEmissiveRadiance += impCol * wallImpEnergy;
+            }
+
+            if ( uBlackHoleRadius > 0.001 ) {
+              vec2 bhWallRel = fragBoardXZ - uBlackHolePos;
+              float bhWallDist = length( bhWallRel );
+              float bhWallSpan = 1.0 - smoothstep( uBlackHoleRadius * 0.6, uBlackHoleRadius + 2.35, bhWallDist );
+              float bhWallAngle = atan( bhWallRel.y, bhWallRel.x );
+              float bhSwirlDir = uBlackHoleDir < 0.0 ? -1.0 : 1.0;
+              float bhWallPulse = 0.68 + 0.32 * sin( bhWallAngle * 3.0 + bhSwirlDir * ( bhWallDist * 5.0 - uTime * 6.8 ) );
+              vec3 bhWallBackCol = mix( vec3( 0.32, 0.06, 1.05 ), vec3( 0.95, 0.16, 1.15 ), bhWallPulse );
+              vec3 bhWallFwdCol = mix( vec3( 0.04, 0.28, 1.15 ), vec3( 0.08, 1.05, 1.35 ), bhWallPulse );
+              vec3 bhWallCol = uBlackHoleDir < 0.0 ? bhWallBackCol : bhWallFwdCol;
+              vec3 bhWallCore = uBlackHoleDir < 0.0 ? vec3( 3.4, 2.5, 4.2 ) : vec3( 2.4, 3.7, 4.3 );
+              float wallFeatureMask = wallIsTop > 0.5
+                ? ( 0.16 + 0.85 * wallBevelMask + 1.55 * wallRimFilament + 1.25 * wallCornerNode + 1.35 * wallPillarRing )
+                : ( 0.22 + 0.95 * smoothstep( 0.42, 0.54, vLocalPos.y ) + 1.15 * wallPlinthGap );
+              float wallBhEnergy = bhWallSpan * bhWallSpan * bhWallPulse * wallFeatureMask * 1.18;
+
+              float bhShockEnergy = 0.0;
+              if ( uBlackHoleAge < 0.55 ) {
+                float wShockNorm = clamp( uBlackHoleAge / 0.55, 0.0, 1.0 );
+                float wShockInv = 1.0 - wShockNorm;
+                float wShockEase = 1.0 - wShockInv * wShockInv * wShockInv;
+                float wShockR = uBlackHoleRadius * 0.65 + wShockEase * 2.55;
+                float wShockDelta = abs( bhWallDist - wShockR );
+                float wShockEdge = 1.0 - smoothstep( 0.0, 0.24, wShockDelta );
+                bhShockEnergy = wShockEdge * wShockInv * wShockInv * wallFeatureMask * 1.35;
+              }
+
+              totalEmissiveRadiance += mix( bhWallCol, bhWallCore, clamp( bhShockEnergy * 0.45, 0.0, 0.72 ) ) * ( wallBhEnergy + bhShockEnergy );
             }
           }`,
         )
@@ -887,6 +991,101 @@ function patchSlotMaterial<
           diffuseColor.a *= segMask * radialMask;
         }`,
       );
+    } else if (kind === 'blackHolePit') {
+      frag = frag.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          float depth = clamp( -vLocalPos.y / 2.60, 0.0, 1.0 );
+          float pupilFade = 1.0 - smoothstep( 0.58, 0.76, depth );
+          float angle = atan( vLocalPos.z, vLocalPos.x );
+          float swirlDir = uBlackHoleDir < 0.0 ? -1.0 : 1.0;
+
+          float spiralA = 0.5 + 0.5 * sin( angle * 3.0 + swirlDir * ( depth * 12.5 - uTime * 6.2 ) );
+          float spiralB = 0.5 + 0.5 * sin( angle * 5.0 - swirlDir * ( depth * 16.0 - uTime * 4.5 ) );
+          float wellRings = 0.5 + 0.5 * sin( depth * 22.0 - uTime * 9.0 );
+          float ringLines = pow( max( wellRings, 0.0001 ), 4.0 );
+
+          float lipGlow = 1.0 - smoothstep( 0.0, 0.22, depth );
+          float igniteBoost = 1.0 + exp( -max( uBlackHoleAge, 0.0 ) * 11.0 ) * 1.55;
+          float wallDecay = exp( -depth * 3.4 ) * pupilFade;
+
+          vec3 backCol = mix( vec3( 0.32, 0.06, 1.05 ), vec3( 0.95, 0.16, 1.15 ), spiralB * 0.72 + spiralA * 0.28 );
+          vec3 fwdCol = mix( vec3( 0.04, 0.28, 1.15 ), vec3( 0.08, 1.05, 1.35 ), spiralB * 0.72 + spiralA * 0.28 );
+          vec3 horizonCol = uBlackHoleDir < 0.0 ? backCol : fwdCol;
+          vec3 hotCore = uBlackHoleDir < 0.0 ? vec3( 3.4, 2.5, 4.2 ) : vec3( 2.4, 3.7, 4.3 );
+
+          float ribbonEnergy = wallDecay * ( 0.38 + 0.92 * spiralA * spiralA + 0.45 * spiralB * spiralB + 0.65 * ringLines );
+          vec3 col = horizonCol * ribbonEnergy + mix( horizonCol * 1.6, hotCore, 0.65 ) * ( lipGlow * lipGlow * igniteBoost * 0.95 );
+          diffuseColor.rgb = col * pupilFade;
+        }`,
+      );
+    } else if (kind === 'blackHoleRing') {
+      frag = frag.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          float r = length( vLocalPos.xz );
+          float angle = atan( vLocalPos.z, vLocalPos.x );
+          float swirlDir = uBlackHoleDir < 0.0 ? -1.0 : 1.0;
+          float logR = log( max( r, 0.01 ) );
+
+          float innerCut = smoothstep( 0.432, 0.452, r );
+          float outerFade = 1.0 - smoothstep( 0.62, 1.65, r );
+
+          // Primary photon sphere + orbiting relativistic Doppler beaming crescent
+          float photonDist = abs( r - 0.456 );
+          float photonCore = 1.0 - smoothstep( 0.0, 0.018, photonDist );
+          float photonHalo = 1.0 - smoothstep( 0.0, 0.085, photonDist );
+          float doppler = 0.72 + 0.42 * sin( angle - swirlDir * uTime * 4.4 );
+
+          // Secondary warped Einstein-lensing arc ring
+          float arcDist = abs( r - 0.57 );
+          float arcProfile = 1.0 - smoothstep( 0.0, 0.032, arcDist );
+          float arcBreak = smoothstep( 0.18, 0.82, 0.5 + 0.5 * sin( angle * 2.0 - swirlDir * uTime * 3.1 + logR * 3.0 ) );
+          float einsteinArc = arcProfile * arcBreak * ( 0.65 + 0.35 * sin( angle * 4.0 + uTime * 5.2 ) );
+
+          // Keplerian differentially-sheared accretion spiral arms + infalling plasma knots
+          float shearA = 0.5 + 0.5 * sin( angle * 2.0 + swirlDir * ( logR * 13.5 - uTime * 7.4 ) );
+          float shearB = 0.5 + 0.5 * sin( angle * 5.0 + swirlDir * ( logR * 22.0 - uTime * 5.2 ) );
+          float knotField = max( 0.0, 0.5 + 0.5 * sin( angle * 3.0 + swirlDir * ( logR * 18.0 - uTime * 9.5 ) ) ) *
+            max( 0.0, 0.5 + 0.5 * cos( angle * 7.0 - swirlDir * ( logR * 26.0 + uTime * 4.1 ) ) );
+          float knots = knotField > 0.0001 ? pow( knotField, 7.0 ) : 0.0;
+
+          float diskBand = smoothstep( 0.440, 0.505, r ) * outerFade;
+          float diskGlow = diskBand * ( 0.16 + 0.68 * shearA * shearA + 0.42 * shearB * shearB + 1.85 * knots ) * doppler;
+
+          // Opening ignition flare flash ring (t = 0..0.18s)
+          float igniteAge = max( uBlackHoleAge, 0.0 );
+          float igniteEnv = exp( -igniteAge * 10.0 );
+          float flareR = 0.46 + clamp( igniteAge / 0.22, 0.0, 1.0 ) * 0.92;
+          float flareRing = ( 1.0 - smoothstep( 0.0, 0.14, abs( r - flareR ) ) ) * igniteEnv * outerFade;
+
+          vec3 backDeep = vec3( 0.32, 0.06, 1.05 );
+          vec3 backHot = vec3( 0.95, 0.16, 1.15 );
+          vec3 fwdDeep = vec3( 0.04, 0.28, 1.15 );
+          vec3 fwdHot = vec3( 0.08, 1.05, 1.35 );
+          vec3 deepCol = uBlackHoleDir < 0.0 ? backDeep : fwdDeep;
+          vec3 hotCol = uBlackHoleDir < 0.0 ? backHot : fwdHot;
+          vec3 photonCol = uBlackHoleDir < 0.0 ? vec3( 3.4, 2.5, 4.2 ) : vec3( 2.4, 3.7, 4.3 );
+
+          vec3 diskCol = mix( deepCol, hotCol, clamp( shearB * 0.65 + knots * 0.85, 0.0, 1.0 ) );
+          vec3 col =
+            diskCol * ( diskGlow * 1.45 + einsteinArc * 1.65 ) +
+            mix( hotCol, photonCol, 0.65 ) * ( photonHalo * doppler * 1.35 ) +
+            photonCol * ( photonCore * doppler * ( 0.92 + igniteEnv * 0.55 ) ) +
+            photonCol * ( flareRing * 0.92 );
+
+          float alpha = clamp(
+            ( photonCore * 1.0 + photonHalo * 0.85 + einsteinArc * 0.82 + diskGlow * 0.95 + flareRing * 0.90 ) * innerCut,
+            0.0,
+            1.0
+          );
+
+          diffuseColor.rgb = col;
+          diffuseColor.a *= alpha;
+        }`,
+      );
     } else if (kind === 'label') {
       frag = frag.replace(
         '#include <color_fragment>',
@@ -912,7 +1111,16 @@ function patchSlotMaterial<
         : 'diffuseColor.a *= uSlotOpacity * slotRevealMask;';
 
     const alwaysDiscard =
-      kind === 'trapDoor' || kind === 'portalRing' || kind === 'trapRing';
+      kind === 'trapDoor' ||
+      kind === 'portalRing' ||
+      kind === 'trapRing' ||
+      kind === 'blackHoleRing';
+    const blackHoleCutoutGuard =
+      kind === 'floor' || kind === 'bevel'
+        ? 'if ( uBlackHoleRadius > 0.001 && distance( vRevealCellXZ + vLocalPos.xz, uBlackHolePos ) < uBlackHoleRadius ) discard;'
+        : kind === 'trapDoor'
+          ? 'if ( uBlackHoleRadius > 0.001 && distance( vRevealCellXZ + vLocalPos.xz + vSlideDir * uTrapProgress * 0.9, uBlackHolePos ) < uBlackHoleRadius ) discard;'
+          : '';
     const discardGuard = alwaysDiscard
       ? 'if ( diffuseColor.a < 0.004 ) discard;'
       : 'if ( ( uRevealEnabled > 0.5 || uSlotOpacity < 0.999 ) && diffuseColor.a < 0.004 ) discard;';
@@ -920,6 +1128,7 @@ function patchSlotMaterial<
     frag = frag.replace(
       '#include <opaque_fragment>',
       `{
+        ${blackHoleCutoutGuard}
         float slotRevealMask = 1.0;
         if ( uRevealEnabled > 0.5 ) {
           float revealDist = distance( vRevealCellXZ, uRevealCenter );
@@ -1061,6 +1270,27 @@ export function createSlotMaterials(uniforms: SlotRevealUniforms): SlotMaterials
     { cacheKey: 'maze-slot-basic-trap-ring', kind: 'trapRing' },
   );
 
+  const blackHolePitMat = patchSlotMaterial(
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      toneMapped: false,
+      transparent: false,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-basic-blackhole-pit', kind: 'blackHolePit' },
+  );
+
+  const blackHoleRingMat = patchSlotMaterial(
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      toneMapped: false,
+      transparent: true,
+      depthWrite: false,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-basic-blackhole-ring', kind: 'blackHoleRing' },
+  );
+
   const labelMats: THREE.MeshBasicMaterial[] = [];
   const labelLocalXZUniforms: { value: THREE.Vector2 }[] = [];
   for (let i = 0; i < SLOT_MAX_PORTALS; i++) {
@@ -1093,6 +1323,8 @@ export function createSlotMaterials(uniforms: SlotRevealUniforms): SlotMaterials
     trapDoorMat,
     portalRingMat,
     trapRingMat,
+    blackHolePitMat,
+    blackHoleRingMat,
     labelMats,
     labelLocalXZUniforms,
   };
@@ -1108,6 +1340,8 @@ export function disposeSlotMaterials(materials: SlotMaterials): void {
   materials.trapDoorMat.dispose();
   materials.portalRingMat.dispose();
   materials.trapRingMat.dispose();
+  materials.blackHolePitMat.dispose();
+  materials.blackHoleRingMat.dispose();
   for (const mat of materials.labelMats) {
     mat.dispose();
   }

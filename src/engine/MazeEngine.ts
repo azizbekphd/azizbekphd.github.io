@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { HistoryDirection } from '../app/router';
 import type { MazeDescriptor } from '../maze/types';
 import { mazeFromPath, resolveFailDestination, resolvePortalDestination } from '../maze/routing';
 import { markDuration, updateRuntimeStats } from '../utils/perf';
@@ -6,6 +7,9 @@ import { createBallStudioEnv } from './ballStudioEnv';
 import { BoardSlot } from './BoardSlot';
 import {
   BALL_RADIUS,
+  BLACK_HOLE_CAMERA_FOV_PULL,
+  BLACK_HOLE_MAX_CAPTURE_SECONDS,
+  BLACK_HOLE_MAX_RADIUS,
   BOARD_RETURN_LERP_60,
   CAMERA_HEIGHT,
   DEFAULT_CAMERA_FOV,
@@ -21,11 +25,12 @@ import {
 } from './constants';
 import { InputController, type InputTiltAndGravity } from './InputController';
 import { KNOWN_PORTAL_LABELS, LabelTextureCache } from './LabelTextureCache';
-import { MazePhysics } from './physics';
+import { computeBlackHoleCenter, MazePhysics } from './physics';
 import { PostFX } from './PostFX';
 import { SharedGeometries } from './sharedGeometries';
 import {
   computeActiveOpacity,
+  computeBlackHoleRadius,
   computeNextOpacity,
   computeRevealRadius,
   stepFallVisualIntensity,
@@ -80,6 +85,11 @@ export class MazeEngine {
   private nextRevealCenterZ = 0;
   private fallStartY: number | null = null;
   private fallVisualIntensity = 0;
+  private blackHoleX = 0;
+  private blackHoleZ = 0;
+  private blackHoleElapsed = 0;
+  private blackHoleDir = -1;
+  private activeBlackHole = false;
   private lastAppliedFov = DEFAULT_CAMERA_FOV;
 
   private isReady: boolean;
@@ -108,6 +118,7 @@ export class MazeEngine {
   private readonly interpPos = { x: 0, y: 0.5, z: 0 };
   private readonly interpQuat = { x: 0, y: 0, z: 0, w: 1 };
   private readonly ballWorldPos = new THREE.Vector3();
+  private readonly blackHoleWorldPos = new THREE.Vector3();
 
   private readonly onResizeBound: () => void;
   private readonly onVisibilityBound: () => void;
@@ -272,13 +283,15 @@ export class MazeEngine {
 
     this.activeSlot.setOpacityAndReveal(0.5, true, 0, 0, 5);
     this.nextSlot.setOpacityAndReveal(0.5, true, 0, 0, 5);
-    this.postFx.render(this.scene, this.camera, 0.5, 0.1);
+    this.postFx.render(this.scene, this.camera, 0.5, 0.1, 0.5, 0.5, 0.5, -1);
 
     this.ballMesh.visible = this.isReady;
     this.activeSlot.clearImpact();
     this.nextSlot.clearImpact();
     this.activeSlot.clearTrail();
     this.nextSlot.clearTrail();
+    this.activeSlot.clearBlackHole();
+    this.nextSlot.clearBlackHole();
     this.activeSlot.setOpacityAndReveal(1.0, false);
     this.nextSlot.setOpacityAndReveal(1.0, false);
     this.nextSlot.hide();
@@ -306,6 +319,8 @@ export class MazeEngine {
     this.nextSlot.clearImpact();
     this.activeSlot.clearTrail();
     this.nextSlot.clearTrail();
+    this.activeSlot.clearBlackHole();
+    this.nextSlot.clearBlackHole();
     const readyFactor = this.isReady ? 1.0 : 0.0;
     this.activeSlot.setBallKinematics(sx, sz, readyFactor, readyFactor);
     this.nextSlot.setBallKinematics(0, 0, 0, 0);
@@ -318,6 +333,8 @@ export class MazeEngine {
     this.transitionPhase = 'idle';
     this.fallStartY = null;
     this.fallVisualIntensity = 0;
+    this.blackHoleElapsed = 0;
+    this.activeBlackHole = false;
     this.transitionStartMs = 0;
     this.shadowFocusLowerBoard = false;
     this.dirLight.shadow.intensity = 1.0;
@@ -339,6 +356,94 @@ export class MazeEngine {
     if (descriptor.path === this.activeDescriptor.path && this.transitionPhase === 'idle') return;
     this.input.resetDesktopInput();
     this.mountInitialMaze(descriptor);
+  }
+
+  navigateFromHistory(
+    target: string | MazeDescriptor,
+    direction: HistoryDirection = 'back',
+  ): void {
+    const descriptor = typeof target === 'string' ? mazeFromPath(target) : target;
+
+    if (!this.isReady) {
+      this.navigateToPath(descriptor);
+      return;
+    }
+
+    if (this.transitionPhase === 'idle') {
+      if (descriptor.path === this.activeDescriptor.path) return;
+      this.startBlackHoleTransition(descriptor, direction);
+    } else if (this.transitionPhase === 'blackhole') {
+      this.blackHoleDir = direction === 'forward' ? 1 : -1;
+      this.retargetIncomingMaze(descriptor, this.blackHoleX, this.blackHoleZ, false);
+    } else {
+      this.retargetIncomingMaze(descriptor, this.transitionTargetX, this.transitionTargetZ, true);
+    }
+  }
+
+  private retargetIncomingMaze(
+    destination: MazeDescriptor,
+    anchorX: number,
+    anchorZ: number,
+    revealNow: boolean,
+  ): void {
+    const offsetX = anchorX - destination.compiled.startX;
+    const offsetZ = anchorZ - destination.compiled.startZ;
+
+    this.nextDescriptor = destination;
+    this.nextOffsetX = offsetX;
+    this.nextOffsetZ = offsetZ;
+    this.nextRevealCenterX = destination.compiled.startX;
+    this.nextRevealCenterZ = destination.compiled.startZ;
+
+    this.nextSlot.loadMaze(destination.compiled);
+    this.nextSlot.group.position.set(offsetX, -DROP_DISTANCE, offsetZ);
+    this.nextSlot.group.rotation.copy(this.activeSlot.group.rotation);
+    this.nextSlot.clearImpact();
+    this.nextSlot.clearTrail();
+    this.nextSlot.clearBlackHole();
+
+    if (revealNow) {
+      const nextOpacity = computeNextOpacity(this.physics.y, this.transitionTargetY);
+      this.nextSlot.setOpacityAndReveal(
+        nextOpacity,
+        true,
+        this.nextRevealCenterX,
+        this.nextRevealCenterZ,
+        computeRevealRadius(nextOpacity),
+      );
+      this.nextSlot.setCastsStaticShadows(this.shadowFocusLowerBoard);
+      this.nextSlot.group.visible = true;
+    } else {
+      this.nextSlot.setOpacityAndReveal(1.0, false);
+      this.nextSlot.setCastsStaticShadows(false);
+      this.nextSlot.hide();
+    }
+  }
+
+  private startBlackHoleTransition(
+    destination: MazeDescriptor,
+    direction: HistoryDirection,
+  ): void {
+    this.input.resetDesktopInput();
+    const [bhX, bhZ] = computeBlackHoleCenter(
+      this.activeDescriptor.compiled,
+      this.physics.x,
+      this.physics.z,
+    );
+    this.blackHoleX = bhX;
+    this.blackHoleZ = bhZ;
+    this.blackHoleElapsed = 0;
+    this.blackHoleDir = direction === 'forward' ? 1 : -1;
+    this.activeBlackHole = true;
+    this.physics.triggered = true;
+
+    this.retargetIncomingMaze(destination, bhX, bhZ, false);
+    this.activeSlot.setBlackHole(bhX, bhZ, 0.02, this.blackHoleDir, 0);
+    this.activeSlot.triggerImpact(bhX, bhZ, 0.82);
+
+    this.shadowFocusLowerBoard = false;
+    this.transitionPhase = 'blackhole';
+    this.transitionStartMs = performance.now();
   }
 
   pause(): void {
@@ -392,6 +497,7 @@ export class MazeEngine {
     this.nextSlot.setCastsStaticShadows(false);
 
     this.shadowFocusLowerBoard = false;
+    this.activeBlackHole = false;
     this.transitionPhase = 'falling';
     this.transitionStartMs = setupStart;
     this.onNavigate(destination.path, prevPath);
@@ -424,13 +530,17 @@ export class MazeEngine {
     this.ballMesh.position.set(this.physics.x, this.physics.y, this.physics.z);
     oldSlot.clearImpact();
     oldSlot.clearTrail();
+    oldSlot.clearBlackHole();
     newActiveSlot.clearTrail();
+    newActiveSlot.clearBlackHole();
     newActiveSlot.triggerImpact(this.physics.x, this.physics.z, 1.0);
 
     this.activeDescriptor = this.nextDescriptor;
     this.nextDescriptor = null;
     this.transitionPhase = 'idle';
     this.fallStartY = null;
+    this.blackHoleElapsed = 0;
+    this.activeBlackHole = false;
     this.shadowFocusLowerBoard = false;
     this.dirLight.shadow.intensity = 1.0;
 
@@ -477,6 +587,31 @@ export class MazeEngine {
       this.nextSlot.stepImpact(dt);
     }
 
+    let bhRadius = 0;
+    if (this.transitionPhase === 'blackhole') {
+      this.blackHoleElapsed += dt;
+      bhRadius = computeBlackHoleRadius(this.blackHoleElapsed);
+      this.activeSlot.setBlackHole(
+        this.blackHoleX,
+        this.blackHoleZ,
+        bhRadius,
+        this.blackHoleDir,
+        this.blackHoleElapsed,
+      );
+    } else if (
+      this.activeBlackHole &&
+      (this.transitionPhase === 'falling' || this.transitionPhase === 'handoff')
+    ) {
+      this.blackHoleElapsed += dt;
+      this.activeSlot.setBlackHole(
+        this.blackHoleX,
+        this.blackHoleZ,
+        BLACK_HOLE_MAX_RADIUS,
+        this.blackHoleDir,
+        this.blackHoleElapsed,
+      );
+    }
+
     const controlsEnabled = this.isReady && this.transitionPhase === 'idle';
     this.input.sample(controlsEnabled, this.inputSample);
 
@@ -493,8 +628,43 @@ export class MazeEngine {
       trapPhysicsOpen: this.trapPhysicsOpen,
       transitionTargetX: this.transitionTargetX,
       transitionTargetZ: this.transitionTargetZ,
+      blackHoleX: this.blackHoleX,
+      blackHoleZ: this.blackHoleZ,
+      blackHoleRadius: bhRadius,
+      blackHoleDir: this.blackHoleDir,
     });
     const physMs = performance.now() - physStart;
+
+    if (
+      this.transitionPhase === 'blackhole' &&
+      (stepRes.enteredFall || this.blackHoleElapsed >= BLACK_HOLE_MAX_CAPTURE_SECONDS)
+    ) {
+      this.activeSlot.setBlackHole(
+        this.blackHoleX,
+        this.blackHoleZ,
+        BLACK_HOLE_MAX_RADIUS,
+        this.blackHoleDir,
+        this.blackHoleElapsed,
+      );
+      this.transitionTargetX = this.blackHoleX;
+      this.transitionTargetZ = this.blackHoleZ;
+      this.transitionTargetY = -DROP_DISTANCE + BALL_RADIUS;
+      this.fallStartY = this.physics.y;
+      this.shadowFocusLowerBoard = false;
+      this.transitionPhase = 'falling';
+      if (this.nextDescriptor) {
+        this.nextSlot.group.position.set(this.nextOffsetX, -DROP_DISTANCE, this.nextOffsetZ);
+        this.nextSlot.setOpacityAndReveal(
+          0,
+          true,
+          this.nextRevealCenterX,
+          this.nextRevealCenterZ,
+          computeRevealRadius(0),
+        );
+        this.nextSlot.setCastsStaticShadows(false);
+        this.nextSlot.group.visible = true;
+      }
+    }
 
     const hadWallImpact = this.transitionPhase === 'idle' && this.physics.lastImpactSpeed > 0.8;
     if (this.transitionPhase === 'idle' && this.physics.lastImpactSpeed > 2.1) {
@@ -545,7 +715,8 @@ export class MazeEngine {
       activeRot.z += (0 - activeRot.z) * returnLerp;
     }
 
-    if (this.nextDescriptor) {
+    const isDropping = this.transitionPhase === 'falling' || this.transitionPhase === 'handoff';
+    if (this.nextDescriptor && isDropping) {
       const nextRot = this.nextSlot.group.rotation;
       const nextLerp = expLerpFactor(NEXT_BOARD_LERP_60, dt);
       nextRot.x += (0 - nextRot.x) * nextLerp;
@@ -583,7 +754,7 @@ export class MazeEngine {
       this.transitionTargetY,
       this.fallStartY,
       this.physics.y,
-      this.transitionPhase !== 'idle',
+      isDropping,
       dt,
     );
 
@@ -618,7 +789,7 @@ export class MazeEngine {
       activeHeightFade,
       hadWallImpact,
     );
-    if (this.nextDescriptor) {
+    if (this.nextDescriptor && isDropping) {
       const distToNextBoard = this.interpPos.y - this.transitionTargetY;
       const nextBallFade = Math.max(0, Math.min(1, 1.0 - distToNextBoard / 3.2));
       const nextHeightFade = Math.max(0, Math.min(1, 1.0 - distToNextBoard / 1.4));
@@ -630,17 +801,48 @@ export class MazeEngine {
       );
     }
 
+    const bhPullStrength =
+      this.transitionPhase === 'blackhole'
+        ? Math.min(1, bhRadius / BLACK_HOLE_MAX_RADIUS)
+        : 0;
+    const bhLensStrength =
+      this.transitionPhase === 'blackhole'
+        ? bhPullStrength
+        : this.activeBlackHole && isDropping
+          ? computeActiveOpacity(this.physics.y)
+          : 0;
+
     // Update active slot matrix BEFORE reading ball world position so camera tracks current tilt
     this.activeSlot.group.updateMatrixWorld(true);
-    this.syncCameraAndLight();
+    this.syncCameraAndLight(bhPullStrength);
 
-    this.postFx.render(this.scene, this.camera, this.fallVisualIntensity, this.elapsedTime);
+    let bhScreenX = 0.5;
+    let bhScreenY = 0.5;
+    if (bhLensStrength > 0.001) {
+      this.camera.updateMatrixWorld();
+      this.blackHoleWorldPos.set(this.blackHoleX, -0.04, this.blackHoleZ);
+      this.activeSlot.group.localToWorld(this.blackHoleWorldPos);
+      this.blackHoleWorldPos.project(this.camera);
+      bhScreenX = this.blackHoleWorldPos.x * 0.5 + 0.5;
+      bhScreenY = this.blackHoleWorldPos.y * 0.5 + 0.5;
+    }
+
+    this.postFx.render(
+      this.scene,
+      this.camera,
+      this.fallVisualIntensity,
+      this.elapsedTime,
+      bhScreenX,
+      bhScreenY,
+      bhLensStrength,
+      this.blackHoleDir,
+    );
 
     this.recordFrameStats(dt * 1000, physMs);
     this.rafId = window.requestAnimationFrame(this.frameLoop);
   };
 
-  private syncCameraAndLight(): void {
+  private syncCameraAndLight(bhPullStrength = 0): void {
     this.ballMesh.getWorldPosition(this.ballWorldPos);
 
     const height = CAMERA_HEIGHT + this.fallVisualIntensity * TRANSITION_CAMERA_HEIGHT_BOOST;
@@ -651,7 +853,10 @@ export class MazeEngine {
     );
     this.camera.lookAt(this.ballWorldPos);
 
-    const targetFov = DEFAULT_CAMERA_FOV + this.fallVisualIntensity * TRANSITION_FOV_BOOST;
+    const targetFov =
+      DEFAULT_CAMERA_FOV +
+      this.fallVisualIntensity * TRANSITION_FOV_BOOST +
+      BLACK_HOLE_CAMERA_FOV_PULL * bhPullStrength;
     if (Math.abs(targetFov - this.lastAppliedFov) > FOV_APPLY_EPSILON) {
       this.camera.fov = targetFov;
       this.camera.updateProjectionMatrix();

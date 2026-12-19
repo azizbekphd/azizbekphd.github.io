@@ -103,7 +103,6 @@ export function generateMaze(seedStr: string, size = 21): LevelMap {
     }
   }
 
-  const pathSet = new Uint8Array(cellCount);
   const pathIndices = new Int32Array(cellCount);
   let pathLength = 0;
 
@@ -141,7 +140,6 @@ export function generateMaze(seedStr: string, size = 21): LevelMap {
       let idx = targetIdx;
       while (idx !== -1) {
         pathIndices[pathLength++] = idx;
-        pathSet[idx] = 1;
         idx = parent[idx];
       }
       // Reverse in place so index 0 is start and index pathLength - 1 is target
@@ -187,19 +185,6 @@ export function generateMaze(seedStr: string, size = 21): LevelMap {
     }
   }
 
-  // Place HOME portal off the main path
-  let homeX = -1;
-  let homeZ = -1;
-  for (let z = 1; z < size - 1 && homeX === -1; z++) {
-    for (let x = size - 2; x > 1 && homeX === -1; x--) {
-      const idx = z * size + x;
-      if (grid[idx] === FLOOR && pathSet[idx] === 0) {
-        homeX = x;
-        homeZ = z;
-      }
-    }
-  }
-
   const maze: LevelMap = new Array<Tile[]>(size);
   for (let z = 0; z < size; z++) {
     const row = new Array<Tile>(size);
@@ -212,9 +197,6 @@ export function generateMaze(seedStr: string, size = 21): LevelMap {
 
   if (nextX !== -1) {
     maze[nextZ][nextX] = createPortalTile('endless', 'NEXT', '#00ff88');
-  }
-  if (homeX !== -1) {
-    maze[homeZ][homeX] = createPortalTile('home', 'HOME', '#ffffff');
   }
 
   return maze;
