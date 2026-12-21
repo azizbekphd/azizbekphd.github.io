@@ -29,6 +29,13 @@ export const DESKTOP_BOARD_LERP_60 = 0.11;
 
 export const MOBILE_BOARD_MAX_TILT_RAD = (18 * Math.PI) / 180;
 export const MOBILE_BOARD_LERP_60 = 0.1;
+export const MOBILE_GRAVITY_HORIZONTAL = 28.0;
+export const MOBILE_TILT_DEADZONE_DEG = 2.0;
+export const MOBILE_TILT_MAX_ANGLE_DEG = 32.0;
+export const MOBILE_TILT_SMOOTH_TAU_S = 0.045;
+export const MOBILE_JOYSTICK_GRAVITY_HORIZONTAL = 24.0;
+export const MOBILE_JOYSTICK_DEADZONE = 0.08;
+export const MOBILE_MOTION_PROBE_MS = 700;
 
 export const BOARD_RETURN_LERP_60 = 0.08;
 export const NEXT_BOARD_LERP_60 = 0.1;

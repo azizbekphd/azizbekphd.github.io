@@ -37,7 +37,12 @@ import {
   TRANSITION_FOV_BOOST,
   expLerpFactor,
 } from './constants';
-import { InputController, type InputTiltAndGravity } from './InputController';
+import { HapticsController } from './haptics';
+import {
+  InputController,
+  type InputTiltAndGravity,
+  type MobileControlMode,
+} from './InputController';
 import { KNOWN_PORTAL_LABELS, LabelTextureCache } from './LabelTextureCache';
 import { computeBlackHoleCenter, MazePhysics } from './physics';
 import { PostFX } from './PostFX';
@@ -75,6 +80,7 @@ export interface MazeEngineOptions {
   onKeyProgress?: (collected: number, total: number, justCollected: boolean) => void;
   getNextEndlessTier?: () => number;
   onRunTimerTick?: (elapsedMs: number) => void;
+  onMobileModeChange?: (mode: MobileControlMode) => void;
 }
 
 const FOV_APPLY_EPSILON = 0.02;
@@ -89,6 +95,7 @@ export class MazeEngine {
   private readonly labelCache = new LabelTextureCache();
   private readonly postFx: PostFX;
   private readonly input: InputController;
+  private readonly haptics: HapticsController;
   private readonly physics = new MazePhysics();
 
   private readonly ballMesh: THREE.Mesh;
@@ -301,7 +308,10 @@ export class MazeEngine {
     this.scene.add(this.activeSlot.group, this.nextSlot.group);
 
     this.postFx = new PostFX(this.renderer, width, height, dpr);
-    this.input = new InputController(this.isMobile);
+    this.input = new InputController(this.isMobile, {
+      onMobileModeChange: options.onMobileModeChange,
+    });
+    this.haptics = new HapticsController({ enabled: this.isMobile });
 
     this.runStartupWarmup();
     this.mountInitialMaze(this.activeDescriptor);
@@ -564,6 +574,25 @@ export class MazeEngine {
     this.isReady = true;
     this.ballMesh.visible = true;
     this.activeSlot.triggerImpact(this.physics.x, this.physics.z, 0.72);
+    this.haptics.enter();
+  }
+
+  getMobileControlMode(): MobileControlMode {
+    return this.input.getMobileControlMode();
+  }
+
+  setMobileJoystick(nx: number, ny: number): void {
+    this.input.setMobileJoystick(nx, ny);
+  }
+
+  calibrateTilt(): boolean {
+    if (!this.isMobile || this.input.getMobileControlMode() !== 'motion') return false;
+    const calibrated = this.input.calibrateMobileTilt();
+    if (this.isReady && this.transitionPhase === 'idle') {
+      this.activeSlot.triggerImpact(this.physics.x, this.physics.z, 0.5, '#29c7ff');
+    }
+    this.haptics.calibrate();
+    return calibrated;
   }
 
   navigateToPath(target: string | MazeDescriptor): void {
@@ -663,6 +692,7 @@ export class MazeEngine {
     this.shadowFocusLowerBoard = false;
     this.transitionPhase = 'blackhole';
     this.transitionStartMs = performance.now();
+    this.haptics.blackHole();
   }
 
   pause(): void {
@@ -671,6 +701,8 @@ export class MazeEngine {
       this.rafId = 0;
     }
     this.input.resetDesktopInput();
+    this.input.resetMobileJoystick();
+    this.haptics.cancel();
   }
 
   resume(): void {
@@ -762,6 +794,7 @@ export class MazeEngine {
     newActiveSlot.clearRelayOrbs();
     newActiveSlot.clearKeyPickupPulse();
     newActiveSlot.triggerImpact(this.physics.x, this.physics.z, 1.0);
+    this.haptics.land();
 
     this.activeDescriptor = this.nextDescriptor;
     this.nextDescriptor = null;
@@ -950,6 +983,7 @@ export class MazeEngine {
         }
 
         this.onKeyProgress?.(this.activeRelaysCollectedCount, relayCount, true);
+        this.haptics.keyCollect(isFinal);
       }
 
       const bumperIdx = this.physics.lastBumperHitIndex;
@@ -961,6 +995,7 @@ export class MazeEngine {
           0.88,
           '#ff3bd4',
         );
+        this.haptics.bumperHit();
         hadBumperHit = true;
       }
 
@@ -972,6 +1007,7 @@ export class MazeEngine {
       ) {
         this.activeFragilePhase[fragileIdx] = 1;
         this.activeFragileTimer[fragileIdx] = 0;
+        this.haptics.fragileTouch();
       }
 
       const tpIdx = this.physics.lastTeleporterEnteredIndex;
@@ -989,6 +1025,7 @@ export class MazeEngine {
           this.activeTeleportStates[src.targetIndex * 2] = 1;
           this.activeSlot.clearTrail();
           this.activeSlot.triggerImpact(dst.x, dst.z, 0.92, dst.color);
+          this.haptics.teleport();
         }
       }
     }
@@ -1056,6 +1093,7 @@ export class MazeEngine {
         this.physics.lastImpactZ,
         impactStrength,
       );
+      this.haptics.wallImpact(this.physics.lastImpactSpeed);
     }
 
     // Advance relay visual progression linearly, portal unlock fade, homing comets, fragile tiles, and bumper hit flashes
@@ -1189,11 +1227,13 @@ export class MazeEngine {
           this.activeDescriptor.path,
           nextTier,
         );
+        this.haptics.portalEnter();
         this.startTransition(dest, trig.x, trig.y, trig.z, 'portal');
       } else if (trig.kind === 'trap' || trig.kind === 'laser') {
         if (trig.kind === 'laser') {
           this.activeSlot.triggerImpact(trig.x, trig.z, 1.0, '#ff2442');
         }
+        this.haptics.fail(trig.kind);
         const dest = resolveFailDestination(this.activeDescriptor.path);
         if (dest) {
           this.startTransition(dest, trig.x, trig.y, trig.z, 'fail');
@@ -1413,6 +1453,7 @@ export class MazeEngine {
     window.removeEventListener('resize', this.onResizeBound);
     document.removeEventListener('visibilitychange', this.onVisibilityBound);
 
+    this.haptics.cancel();
     this.input.dispose();
     this.activeSlot.dispose();
     this.nextSlot.dispose();

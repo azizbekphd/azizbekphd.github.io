@@ -2,6 +2,8 @@ import './index.css';
 import { EndlessProgressTracker } from './app/endlessProgress';
 import { createRouter } from './app/router';
 import { MazeEngine } from './engine/MazeEngine';
+import { detectMobileDevice } from './engine/mobileTilt';
+import { ScreenWakeLock } from './engine/wakeLock';
 import { parseEndlessSeedTier } from './maze/generator';
 import { createOverlays } from './ui/overlays';
 
@@ -14,7 +16,7 @@ function bootstrap(): void {
   const root = document.getElementById('root');
   if (!root) return;
 
-  const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+  const isMobile = detectMobileDevice();
   const initialReady = !isMobile;
   let isReady = initialReady;
   let isOrientationBlocked = false;
@@ -22,9 +24,21 @@ function bootstrap(): void {
   const router = createRouter();
   const initialDescriptor = router.init();
   const endlessProgress = new EndlessProgressTracker();
-  const overlays = createOverlays(root, isMobile, () => {
-    router.goBack();
-  });
+  const wakeLock = new ScreenWakeLock(isMobile);
+  let engine: MazeEngine | null = null;
+  const overlays = createOverlays(
+    root,
+    isMobile,
+    () => {
+      router.goBack();
+    },
+    () => {
+      engine?.calibrateTilt();
+    },
+    (nx, ny) => {
+      engine?.setMobileJoystick(nx, ny);
+    },
+  );
   overlays.setCanGoBack(router.canGoBack());
   overlays.setEndlessRun(
     endlessProgress.syncFromPath(
@@ -34,7 +48,7 @@ function bootstrap(): void {
     ),
   );
 
-  const engine = new MazeEngine({
+  const mazeEngine = new MazeEngine({
     canvas: overlays.canvas,
     initialDescriptor,
     isMobile,
@@ -57,12 +71,28 @@ function bootstrap(): void {
       endlessProgress.setElapsedMs(elapsedMs);
       overlays.setEndlessTimer(elapsedMs);
     },
+    onMobileModeChange: (mode) => {
+      overlays.setMobileControlMode(mode);
+    },
   });
+  engine = mazeEngine;
+  overlays.setMobileControlMode(mazeEngine.getMobileControlMode());
 
   const syncOrientation = () => {
     if (!isMobile) return;
-    isOrientationBlocked = window.innerWidth > window.innerHeight;
+    const nextBlocked = window.innerWidth > window.innerHeight;
+    const changed = nextBlocked !== isOrientationBlocked;
+    isOrientationBlocked = nextBlocked;
     overlays.setOrientationBlocked(isOrientationBlocked);
+    if (isOrientationBlocked) {
+      mazeEngine.pause();
+      void wakeLock.release();
+    } else if (changed) {
+      mazeEngine.resume();
+      if (isReady) {
+        void wakeLock.acquire();
+      }
+    }
   };
   syncOrientation();
   window.addEventListener('resize', syncOrientation, { passive: true });
@@ -71,14 +101,24 @@ function bootstrap(): void {
   const handleFirstTap = () => {
     if (!isMobile || window.innerWidth > window.innerHeight) return;
     window.removeEventListener('click', handleFirstTap);
-    void engine.setReady().then(() => {
+    void mazeEngine.setReady().then(() => {
       isReady = true;
       overlays.setReady(true);
+      if (!isOrientationBlocked) {
+        void wakeLock.acquire();
+      }
     });
   };
   if (isMobile) {
     window.addEventListener('click', handleFirstTap);
   }
+
+  const onVisibilityChange = () => {
+    if (isReady && !isOrientationBlocked) {
+      wakeLock.handleVisibilityChange();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   const stopPopState = router.subscribe((descriptor, direction) => {
     overlays.setEndlessRun(
@@ -88,7 +128,7 @@ function bootstrap(): void {
         parseEndlessSeedTierFromPath(descriptor.path),
       ),
     );
-    engine.navigateFromHistory(descriptor, direction);
+    mazeEngine.navigateFromHistory(descriptor, direction);
   });
 
   const stopHistoryChange = router.onHistoryChange((canGoBack) => {
@@ -132,16 +172,19 @@ function bootstrap(): void {
     window.removeEventListener('resize', syncOrientation);
     window.removeEventListener('orientationchange', syncOrientation);
     window.removeEventListener('click', handleFirstTap);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('pagehide', onPageHide);
     window.removeEventListener('pageshow', onPageShow);
-    engine.dispose();
+    wakeLock.dispose();
+    mazeEngine.dispose();
     overlays.dispose();
   };
 
   const onPageHide = (event: PageTransitionEvent) => {
     if (event.persisted) {
-      engine.pause();
+      mazeEngine.pause();
+      void wakeLock.release();
       return;
     }
     cleanup();
@@ -158,9 +201,14 @@ function bootstrap(): void {
         parseEndlessSeedTierFromPath(restored.path),
       ),
     );
-    engine.navigateToPath(restored);
+    mazeEngine.navigateToPath(restored);
     overlays.setCanGoBack(router.canGoBack());
-    engine.resume();
+    if (!isOrientationBlocked) {
+      mazeEngine.resume();
+      if (isReady) {
+        void wakeLock.acquire();
+      }
+    }
   };
 
   window.addEventListener('keydown', onKeyDown);
