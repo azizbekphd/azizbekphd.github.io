@@ -26,8 +26,13 @@ import {
   SHADOW_HANDOFF_ACTIVE_OPACITY,
   SLOT_MAX_BUMPERS,
   SLOT_MAX_FRAGILE,
+  SLOT_MAX_LASERS,
   SLOT_MAX_RELAYS,
+  SLOT_MAX_TELEPORTERS,
   SLOT_MAX_TRAPS,
+  TELEPORT_CAMERA_GLIDE_60,
+  TELEPORT_COOLDOWN_SECONDS,
+  TELEPORT_REARM_RADIUS,
   TRANSITION_CAMERA_HEIGHT_BOOST,
   TRANSITION_FOV_BOOST,
   expLerpFactor,
@@ -53,14 +58,23 @@ import {
   computeTrapWarning,
   updateTrapPhysicsOpen,
 } from './trapTiming';
+import {
+  LASER_CYCLE_S,
+  computeLaserActive,
+  computeLaserPulse,
+  computeLaserWarning,
+  isLaserPhysicsActive,
+} from './laserTiming';
 
 export interface MazeEngineOptions {
   canvas: HTMLCanvasElement;
   initialDescriptor: MazeDescriptor;
   isMobile: boolean;
   initialReady: boolean;
-  onNavigate: (path: string, fromPath: string) => void;
+  onNavigate: (path: string, fromPath: string, reason?: 'portal' | 'fail') => void;
   onKeyProgress?: (collected: number, total: number, justCollected: boolean) => void;
+  getNextEndlessTier?: () => number;
+  onRunTimerTick?: (elapsedMs: number) => void;
 }
 
 const FOV_APPLY_EPSILON = 0.02;
@@ -105,8 +119,10 @@ export class MazeEngine {
 
   private isReady: boolean;
   private readonly isMobile: boolean;
-  private readonly onNavigate: (path: string, fromPath: string) => void;
+  private readonly onNavigate: (path: string, fromPath: string, reason?: 'portal' | 'fail') => void;
   private readonly onKeyProgress?: (collected: number, total: number, justCollected: boolean) => void;
+  private readonly getNextEndlessTier?: () => number;
+  private readonly onRunTimerTick?: (elapsedMs: number) => void;
 
   private rafId = 0;
   private disposed = false;
@@ -138,6 +154,16 @@ export class MazeEngine {
   private readonly activeFragileCollapsed = new Uint8Array(SLOT_MAX_FRAGILE);
   private readonly activeFragileVisual = new Float32Array(SLOT_MAX_FRAGILE * 2);
   private readonly activeBumperHits = new Float32Array(SLOT_MAX_BUMPERS);
+  private readonly activeLaserStates = new Float32Array(SLOT_MAX_LASERS * 3);
+  private readonly nextLaserStates = new Float32Array(SLOT_MAX_LASERS * 3);
+  private readonly activeLaserActive = new Uint8Array(SLOT_MAX_LASERS);
+  private readonly activeTeleportStates = new Float32Array(SLOT_MAX_TELEPORTERS * 2);
+  private activeTeleportCooldown = 0;
+  private activeTeleportBlockedIdx = -1;
+  private cameraGlideOffsetX = 0;
+  private cameraGlideOffsetZ = 0;
+  private levelElapsedMs = 0;
+  private lastEmittedTimerTenths = -1;
   private activePortalUnlocked = true;
   private activePortalUnlockAnim = 1;
   private activeRelaysCollectedCount = 0;
@@ -172,6 +198,8 @@ export class MazeEngine {
     this.isReady = options.initialReady;
     this.onNavigate = options.onNavigate;
     this.onKeyProgress = options.onKeyProgress;
+    this.getNextEndlessTier = options.getNextEndlessTier;
+    this.onRunTimerTick = options.onRunTimerTick;
     this.activeDescriptor = options.initialDescriptor;
 
     const width = Math.max(1, window.innerWidth);
@@ -379,6 +407,31 @@ export class MazeEngine {
     }
   }
 
+  private evaluateLaserStates(
+    compiled: CompiledMaze,
+    statesOut: Float32Array,
+    activeOut?: Uint8Array,
+  ): void {
+    const count = Math.min(compiled.lasers.length, SLOT_MAX_LASERS);
+    for (let i = 0; i < count; i++) {
+      const laser = compiled.lasers[i];
+      const localT =
+        laser.phase > 0
+          ? this.elapsedTime + LASER_CYCLE_S + laser.phase * LASER_CYCLE_S
+          : this.elapsedTime;
+      const activeLevel = computeLaserActive(localT);
+      const warning = computeLaserWarning(localT);
+      const pulse = computeLaserPulse(localT);
+      if (activeOut) {
+        activeOut[i] = isLaserPhysicsActive(activeLevel) ? 1 : 0;
+      }
+      const base = i * 3;
+      statesOut[base] = activeLevel;
+      statesOut[base + 1] = warning;
+      statesOut[base + 2] = pulse;
+    }
+  }
+
   private findNextPortal(compiled: CompiledMaze) {
     return (
       compiled.portals.find((p) => p.destination === 'endless') ??
@@ -429,6 +482,14 @@ export class MazeEngine {
     this.activeFragileCollapsed.fill(0);
     this.activeFragileVisual.fill(0);
     this.activeBumperHits.fill(0);
+    this.activeLaserActive.fill(0);
+    this.activeTeleportStates.fill(0);
+    this.activeTeleportCooldown = 0;
+    this.activeTeleportBlockedIdx = -1;
+    this.cameraGlideOffsetX = 0;
+    this.cameraGlideOffsetZ = 0;
+    this.levelElapsedMs = 0;
+    this.lastEmittedTimerTenths = -1;
     this.activeRelaysCollectedCount = 0;
     this.activeSlot.clearRelayOrbs();
     this.activeSlot.clearKeyPickupPulse();
@@ -443,7 +504,10 @@ export class MazeEngine {
       this.activeTrapProgress,
       this.activeTrapOpen,
     );
+    this.evaluateLaserStates(compiled, this.activeLaserStates, this.activeLaserActive);
     this.activeSlot.updateTrapStates(compiled.traps.length, this.activeTrapStates);
+    this.activeSlot.updateLaserStates(compiled.lasers.length, this.activeLaserStates);
+    this.activeSlot.updateTeleportStates(compiled.teleporters.length, this.activeTeleportStates);
     this.uploadRelayStates(compiled);
     this.activeSlot.updateFragileStates(compiled.fragiles.length, this.activeFragileVisual);
     this.activeSlot.updateBumperHits(compiled.bumpers.length, this.activeBumperHits);
@@ -548,7 +612,9 @@ export class MazeEngine {
 
     this.nextSlot.loadMaze(destination.compiled);
     this.evaluateTrapStates(destination.compiled, this.nextTrapStates);
+    this.evaluateLaserStates(destination.compiled, this.nextLaserStates);
     this.nextSlot.updateTrapStates(destination.compiled.traps.length, this.nextTrapStates);
+    this.nextSlot.updateLaserStates(destination.compiled.lasers.length, this.nextLaserStates);
     this.nextSlot.group.position.set(offsetX, -DROP_DISTANCE, offsetZ);
     this.nextSlot.group.rotation.copy(this.activeSlot.group.rotation);
     this.nextSlot.clearImpact();
@@ -619,6 +685,7 @@ export class MazeEngine {
     entryX: number,
     entryY: number,
     entryZ: number,
+    reason: 'portal' | 'fail' = 'portal',
   ): void {
     if (this.transitionPhase !== 'idle') return;
     const setupStart = performance.now();
@@ -639,7 +706,9 @@ export class MazeEngine {
 
     this.nextSlot.loadMaze(destination.compiled);
     this.evaluateTrapStates(destination.compiled, this.nextTrapStates);
+    this.evaluateLaserStates(destination.compiled, this.nextLaserStates);
     this.nextSlot.updateTrapStates(destination.compiled.traps.length, this.nextTrapStates);
+    this.nextSlot.updateLaserStates(destination.compiled.lasers.length, this.nextLaserStates);
     this.nextSlot.group.position.set(offsetX, -DROP_DISTANCE, offsetZ);
     this.nextSlot.group.rotation.copy(this.activeSlot.group.rotation);
     this.nextSlot.setOpacityAndReveal(
@@ -655,7 +724,7 @@ export class MazeEngine {
     this.activeBlackHole = false;
     this.transitionPhase = 'falling';
     this.transitionStartMs = setupStart;
-    this.onNavigate(destination.path, prevPath);
+    this.onNavigate(destination.path, prevPath, reason);
 
     const setupMs = performance.now() - setupStart;
     updateRuntimeStats({ lastTransitionSetupMs: setupMs });
@@ -729,16 +798,23 @@ export class MazeEngine {
       this.activeTrapProgress,
       this.activeTrapOpen,
     );
+    this.evaluateLaserStates(activeCompiled, this.activeLaserStates, this.activeLaserActive);
     this.activeSlot.setTimeUniform(this.elapsedTime);
     this.activeSlot.updateTrapStates(activeCompiled.traps.length, this.activeTrapStates);
+    this.activeSlot.updateLaserStates(activeCompiled.lasers.length, this.activeLaserStates);
     this.activeSlot.stepImpact(dt);
     this.activeSlot.stepKeyPickupPulse(dt);
     if (this.nextDescriptor) {
       this.evaluateTrapStates(this.nextDescriptor.compiled, this.nextTrapStates);
+      this.evaluateLaserStates(this.nextDescriptor.compiled, this.nextLaserStates);
       this.nextSlot.setTimeUniform(this.elapsedTime);
       this.nextSlot.updateTrapStates(
         this.nextDescriptor.compiled.traps.length,
         this.nextTrapStates,
+      );
+      this.nextSlot.updateLaserStates(
+        this.nextDescriptor.compiled.lasers.length,
+        this.nextLaserStates,
       );
       this.nextSlot.stepImpact(dt);
       this.nextSlot.stepKeyPickupPulse(dt);
@@ -788,6 +864,9 @@ export class MazeEngine {
       portalUnlocked: this.activePortalUnlocked,
       fragileCollapsedByIndex: this.activeFragileCollapsed,
       relayCollectedByIndex: this.activeRelayCollected,
+      laserActiveByIndex: this.activeLaserActive,
+      teleportCooldownActive: this.activeTeleportCooldown > 0,
+      teleportBlockedIndex: this.activeTeleportBlockedIdx,
       transitionTargetX: this.transitionTargetX,
       transitionTargetZ: this.transitionTargetZ,
       blackHoleX: this.blackHoleX,
@@ -893,6 +972,76 @@ export class MazeEngine {
       ) {
         this.activeFragilePhase[fragileIdx] = 1;
         this.activeFragileTimer[fragileIdx] = 0;
+      }
+
+      const tpIdx = this.physics.lastTeleporterEnteredIndex;
+      const tpCount = Math.min(activeCompiled.teleporters.length, SLOT_MAX_TELEPORTERS);
+      if (tpIdx >= 0 && tpIdx < tpCount) {
+        const src = activeCompiled.teleporters[tpIdx];
+        if (src.targetIndex >= 0 && src.targetIndex < tpCount) {
+          const dst = activeCompiled.teleporters[src.targetIndex];
+          this.cameraGlideOffsetX += this.physics.x - dst.x;
+          this.cameraGlideOffsetZ += this.physics.z - dst.z;
+          this.physics.teleportTo(dst.x, dst.z);
+          this.activeTeleportCooldown = TELEPORT_COOLDOWN_SECONDS;
+          this.activeTeleportBlockedIdx = src.targetIndex;
+          this.activeTeleportStates[tpIdx * 2] = 1;
+          this.activeTeleportStates[src.targetIndex * 2] = 1;
+          this.activeSlot.clearTrail();
+          this.activeSlot.triggerImpact(dst.x, dst.z, 0.92, dst.color);
+        }
+      }
+    }
+
+    if (this.activeTeleportCooldown > 0) {
+      this.activeTeleportCooldown = Math.max(0, this.activeTeleportCooldown - dt);
+    }
+    const activeTeleporters = Math.min(activeCompiled.teleporters.length, SLOT_MAX_TELEPORTERS);
+    if (this.activeTeleportBlockedIdx >= 0 && this.activeTeleportCooldown <= 0) {
+      if (this.activeTeleportBlockedIdx < activeTeleporters) {
+        const blockedPad = activeCompiled.teleporters[this.activeTeleportBlockedIdx];
+        if (
+          Math.hypot(this.physics.x - blockedPad.x, this.physics.z - blockedPad.z) >
+          TELEPORT_REARM_RADIUS
+        ) {
+          this.activeTeleportBlockedIdx = -1;
+        }
+      } else {
+        this.activeTeleportBlockedIdx = -1;
+      }
+    }
+    if (activeTeleporters > 0) {
+      const cdNorm =
+        this.activeTeleportCooldown > 0
+          ? Math.min(1, this.activeTeleportCooldown / TELEPORT_COOLDOWN_SECONDS)
+          : 0;
+      for (let i = 0; i < activeTeleporters; i++) {
+        const sBase = i * 2;
+        if (this.activeTeleportStates[sBase] > 0) {
+          this.activeTeleportStates[sBase] = Math.max(
+            0,
+            this.activeTeleportStates[sBase] - dt / 0.5,
+          );
+        }
+        this.activeTeleportStates[sBase + 1] = cdNorm;
+      }
+      this.activeSlot.updateTeleportStates(activeTeleporters, this.activeTeleportStates);
+    }
+
+    if (this.cameraGlideOffsetX !== 0 || this.cameraGlideOffsetZ !== 0) {
+      const glideLerp = expLerpFactor(TELEPORT_CAMERA_GLIDE_60, dt);
+      this.cameraGlideOffsetX -= this.cameraGlideOffsetX * glideLerp;
+      this.cameraGlideOffsetZ -= this.cameraGlideOffsetZ * glideLerp;
+      if (Math.abs(this.cameraGlideOffsetX) < 0.002) this.cameraGlideOffsetX = 0;
+      if (Math.abs(this.cameraGlideOffsetZ) < 0.002) this.cameraGlideOffsetZ = 0;
+    }
+
+    if (this.isReady && this.transitionPhase === 'idle' && this.activeDescriptor.id === 'endless') {
+      this.levelElapsedMs += dt * 1000;
+      const tenths = Math.floor(this.levelElapsedMs / 100);
+      if (tenths !== this.lastEmittedTimerTenths) {
+        this.lastEmittedTimerTenths = tenths;
+        this.onRunTimerTick?.(this.levelElapsedMs);
       }
     }
 
@@ -1031,12 +1180,23 @@ export class MazeEngine {
     if (this.transitionPhase === 'idle' && stepRes.trigger) {
       const trig = stepRes.trigger;
       if (trig.kind === 'portal' && trig.destination) {
-        const dest = resolvePortalDestination(trig.destination, this.activeDescriptor.path);
-        this.startTransition(dest, trig.x, trig.y, trig.z);
-      } else if (trig.kind === 'trap') {
+        const nextTier =
+          trig.destination === 'endless' && this.activeDescriptor.id === 'endless'
+            ? (this.getNextEndlessTier?.() ?? 0)
+            : 0;
+        const dest = resolvePortalDestination(
+          trig.destination,
+          this.activeDescriptor.path,
+          nextTier,
+        );
+        this.startTransition(dest, trig.x, trig.y, trig.z, 'portal');
+      } else if (trig.kind === 'trap' || trig.kind === 'laser') {
+        if (trig.kind === 'laser') {
+          this.activeSlot.triggerImpact(trig.x, trig.z, 1.0, '#ff2442');
+        }
         const dest = resolveFailDestination(this.activeDescriptor.path);
         if (dest) {
-          this.startTransition(dest, trig.x, trig.y, trig.z);
+          this.startTransition(dest, trig.x, trig.y, trig.z, 'fail');
         }
       }
     }
@@ -1189,14 +1349,13 @@ export class MazeEngine {
 
   private syncCameraAndLight(bhPullStrength = 0): void {
     this.ballMesh.getWorldPosition(this.ballWorldPos);
+    const targetX = this.ballWorldPos.x + this.cameraGlideOffsetX;
+    const targetY = this.ballWorldPos.y;
+    const targetZ = this.ballWorldPos.z + this.cameraGlideOffsetZ;
 
     const height = CAMERA_HEIGHT + this.fallVisualIntensity * TRANSITION_CAMERA_HEIGHT_BOOST;
-    this.camera.position.set(
-      this.ballWorldPos.x,
-      this.ballWorldPos.y + height,
-      this.ballWorldPos.z,
-    );
-    this.camera.lookAt(this.ballWorldPos);
+    this.camera.position.set(targetX, targetY + height, targetZ);
+    this.camera.lookAt(targetX, targetY, targetZ);
 
     const targetFov =
       DEFAULT_CAMERA_FOV +
@@ -1208,13 +1367,9 @@ export class MazeEngine {
       this.lastAppliedFov = targetFov;
     }
 
-    const lightTargetY = this.shadowFocusLowerBoard ? -DROP_DISTANCE : this.ballWorldPos.y;
-    this.dirLight.position.set(
-      this.ballWorldPos.x + 15,
-      lightTargetY + 25,
-      this.ballWorldPos.z + 15,
-    );
-    this.dirLight.target.position.set(this.ballWorldPos.x, lightTargetY, this.ballWorldPos.z);
+    const lightTargetY = this.shadowFocusLowerBoard ? -DROP_DISTANCE : targetY;
+    this.dirLight.position.set(targetX + 15, lightTargetY + 25, targetZ + 15);
+    this.dirLight.target.position.set(targetX, lightTargetY, targetZ);
     this.dirLight.target.updateMatrixWorld();
   }
 

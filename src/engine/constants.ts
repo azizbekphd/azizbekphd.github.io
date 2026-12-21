@@ -59,6 +59,9 @@ export const SLOT_MAX_RELAYS = 8;
 export const SLOT_MAX_FRAGILE = 40;
 export const SLOT_MAX_BOOSTS = 24;
 export const SLOT_MAX_BUMPERS = 16;
+export const SLOT_MAX_TELEPORTERS = 8;
+export const SLOT_MAX_LASERS = 24;
+export const SLOT_MAX_CRYOS = 48;
 
 export const RELAY_TRIGGER_RADIUS = 0.44;
 export const RELAY_COLLECT_ANIM_SECONDS = 0.85;
@@ -74,6 +77,14 @@ export const BUMPER_RADIUS = 0.26;
 export const BUMPER_RESTITUTION = 1.45;
 export const BUMPER_MIN_BOUNCE_SPEED = 7.4;
 export const BUMPER_MAX_BOUNCE_SPEED = 11.5;
+export const TELEPORT_TRIGGER_RADIUS = 0.36;
+export const TELEPORT_REARM_RADIUS = 0.56;
+export const TELEPORT_COOLDOWN_SECONDS = 0.95;
+export const TELEPORT_CAMERA_GLIDE_60 = 0.18;
+export const TELEPORT_EXIT_MAX_SPEED = 4.6;
+export const LASER_BEAM_HALF_WIDTH = 0.08;
+export const CRYO_GRIP_SCALE = 0.42;
+export const CRYO_LINEAR_DAMPING = 0.008;
 
 export function expLerpFactor(factorAt60Hz: number, dt: number): number {
   if (dt <= 0) return 0;

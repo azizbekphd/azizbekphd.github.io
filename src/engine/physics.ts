@@ -1,9 +1,12 @@
 import {
   CELL_BOOST,
   CELL_BUMPER,
+  CELL_CRYO,
   CELL_FRAGILE,
+  CELL_LASER,
   CELL_PORTAL,
   CELL_RELAY,
+  CELL_TELEPORT,
   CELL_TRAP,
   CELL_VOID,
   CELL_WALL,
@@ -20,6 +23,8 @@ import {
   BUMPER_MIN_BOUNCE_SPEED,
   BUMPER_RADIUS,
   BUMPER_RESTITUTION,
+  CRYO_GRIP_SCALE,
+  CRYO_LINEAR_DAMPING,
   DROP_DISTANCE,
   FIXED_DT,
   FRAGILE_HOLE_RADIUS,
@@ -27,11 +32,14 @@ import {
   GRAVITY_LERP_IDLE_MOBILE_60,
   GRAVITY_LERP_TRANSITION_60,
   GRAVITY_Y,
+  LASER_BEAM_HALF_WIDTH,
   MAX_FRAME_DT,
   PORTAL_HOLE_RADIUS,
   PORTAL_TRIGGER_RADIUS,
   PORTAL_TRIGGER_Y,
   RELAY_TRIGGER_RADIUS,
+  TELEPORT_EXIT_MAX_SPEED,
+  TELEPORT_TRIGGER_RADIUS,
   TRANSITION_FALL_GRAVITY_Y,
   TRAP_HOLE_RADIUS,
   TRAP_TRIGGER_Y,
@@ -41,7 +49,7 @@ import {
 import type { TransitionPhase } from './transition';
 
 export interface PhysicsTriggerEvent {
-  kind: 'portal' | 'trap';
+  kind: 'portal' | 'trap' | 'laser';
   destination?: string;
   x: number;
   y: number;
@@ -63,6 +71,9 @@ export interface PhysicsStepParams {
   portalUnlocked?: boolean;
   fragileCollapsedByIndex?: Uint8Array;
   relayCollectedByIndex?: Uint8Array;
+  laserActiveByIndex?: Uint8Array;
+  teleportCooldownActive?: boolean;
+  teleportBlockedIndex?: number;
   transitionTargetX: number;
   transitionTargetZ: number;
   blackHoleX?: number;
@@ -118,6 +129,23 @@ function isFragileCollapsedAt(fragIdx: number, params: PhysicsStepParams): boole
     fragIdx < params.fragileCollapsedByIndex.length &&
     params.fragileCollapsedByIndex[fragIdx] !== 0
   );
+}
+
+function isLaserActiveAt(laserIdx: number, params: PhysicsStepParams): boolean {
+  return (
+    params.laserActiveByIndex !== undefined &&
+    laserIdx >= 0 &&
+    laserIdx < params.laserActiveByIndex.length &&
+    params.laserActiveByIndex[laserIdx] !== 0
+  );
+}
+
+function isCryoAtBall(maze: CompiledMaze, x: number, z: number): boolean {
+  if (maze.cryos.length === 0) return false;
+  const gx = Math.floor(x + maze.halfWidth);
+  const gz = Math.floor(z + maze.halfHeight);
+  if (gx < 0 || gx >= maze.width || gz < 0 || gz >= maze.height) return false;
+  return maze.cells[gz * maze.width + gx] === CELL_CRYO;
 }
 
 function isWallCell(maze: CompiledMaze, gx: number, gz: number): boolean {
@@ -220,6 +248,7 @@ export class MazePhysics {
   lastBumperHitZ = 0;
   lastRelayActivatedIndex = -1;
   lastFragileTouchedIndex = -1;
+  lastTeleporterEnteredIndex = -1;
 
   resetAt(x: number, y: number, z: number): void {
     this.x = x;
@@ -253,6 +282,7 @@ export class MazePhysics {
     this.lastBumperHitZ = 0;
     this.lastRelayActivatedIndex = -1;
     this.lastFragileTouchedIndex = -1;
+    this.lastTeleporterEnteredIndex = -1;
   }
 
   /**
@@ -279,6 +309,32 @@ export class MazePhysics {
     this.lastBumperHitSpeed = 0;
     this.lastRelayActivatedIndex = -1;
     this.lastFragileTouchedIndex = -1;
+    this.lastTeleporterEnteredIndex = -1;
+  }
+
+  teleportTo(x: number, z: number, maxExitSpeed = TELEPORT_EXIT_MAX_SPEED): void {
+    this.x = x;
+    this.prevX = x;
+    this.z = z;
+    this.prevZ = z;
+    this.y = BALL_RADIUS;
+    this.prevY = BALL_RADIUS;
+    this.vy = 0;
+    this.prevQx = this.qx;
+    this.prevQy = this.qy;
+    this.prevQz = this.qz;
+    this.prevQw = this.qw;
+    const hSpeed = Math.hypot(this.vx, this.vz);
+    if (hSpeed > maxExitSpeed) {
+      const scale = maxExitSpeed / hSpeed;
+      this.vx *= scale;
+      this.vz *= scale;
+    }
+    this.lastImpactSpeed = 0;
+    this.lastBumperHitIndex = -1;
+    this.lastBumperHitSpeed = 0;
+    this.lastFragileTouchedIndex = -1;
+    this.lastTeleporterEnteredIndex = -1;
   }
 
   getInterpolationAlpha(): number {
@@ -332,6 +388,7 @@ export class MazePhysics {
     this.lastBumperHitSpeed = 0;
     this.lastRelayActivatedIndex = -1;
     this.lastFragileTouchedIndex = -1;
+    this.lastTeleporterEnteredIndex = -1;
 
     let currentPhase = params.phase;
 
@@ -387,11 +444,15 @@ export class MazePhysics {
     this.gy += (desiredGY - this.gy) * gFactor;
     this.gz += (desiredGZ - this.gz) * gFactor;
 
-    this.vx += this.gx * dt;
-    this.vy += this.gy * dt;
-    this.vz += this.gz * dt;
+    const onCryo =
+      Math.abs(this.y - BALL_RADIUS) < 0.06 && isCryoAtBall(params.maze, this.x, this.z);
+    const gripScale = onCryo ? CRYO_GRIP_SCALE : 1.0;
 
-    const linearDamping = params.isMobile ? 0.1 : 0.055;
+    this.vx += this.gx * gripScale * dt;
+    this.vy += this.gy * dt;
+    this.vz += this.gz * gripScale * dt;
+
+    const linearDamping = onCryo ? CRYO_LINEAR_DAMPING : params.isMobile ? 0.1 : 0.055;
     const damp = Math.exp(-linearDamping * dt);
     this.vx *= damp;
     this.vy *= damp;
@@ -620,10 +681,27 @@ export class MazePhysics {
     if (gx < 0 || gx >= maze.width || gz < 0 || gz >= maze.height) return;
 
     const currIdx = gz * maze.width + gx;
-    if (maze.cells[currIdx] === CELL_FRAGILE) {
+    const currCell = maze.cells[currIdx];
+    if (currCell === CELL_FRAGILE) {
       const fragIdx = maze.fragileIndexByCell[currIdx];
       if (fragIdx >= 0 && !isFragileCollapsedAt(fragIdx, params)) {
         this.lastFragileTouchedIndex = fragIdx;
+      }
+    } else if (
+      currCell === CELL_TELEPORT &&
+      this.lastTeleporterEnteredIndex < 0 &&
+      !params.teleportCooldownActive
+    ) {
+      const tpIdx = maze.teleporterIndexByCell[currIdx];
+      if (tpIdx >= 0 && tpIdx !== params.teleportBlockedIndex) {
+        const tp = maze.teleporters[tpIdx];
+        if (tp.targetIndex >= 0) {
+          const diffX = this.x - tp.x;
+          const diffZ = this.z - tp.z;
+          if (diffX * diffX + diffZ * diffZ <= TELEPORT_TRIGGER_RADIUS * TELEPORT_TRIGGER_RADIUS) {
+            this.lastTeleporterEnteredIndex = tpIdx;
+          }
+        }
       }
     }
 
@@ -933,6 +1011,28 @@ export class MazePhysics {
           this.triggered = true;
           return {
             kind: 'trap',
+            x: this.x,
+            y: this.y,
+            z: this.z,
+          };
+        }
+      }
+    } else if (cellType === CELL_LASER) {
+      const laserIdx = maze.laserIndexByCell[idx];
+      if (
+        laserIdx >= 0 &&
+        isLaserActiveAt(laserIdx, params) &&
+        this.y > -0.15 &&
+        this.y < 0.75
+      ) {
+        const laser = maze.lasers[laserIdx];
+        const perpDist =
+          laser.axis === 0 ? Math.abs(this.z - laser.z) : Math.abs(this.x - laser.x);
+        if (perpDist <= BALL_RADIUS + LASER_BEAM_HALF_WIDTH) {
+          this.triggered = true;
+          this.vy = -6.0;
+          return {
+            kind: 'laser',
             x: this.x,
             y: this.y,
             z: this.z,

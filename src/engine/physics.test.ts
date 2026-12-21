@@ -6,9 +6,12 @@ import { resolvePortalDestination } from '../maze/routing';
 import {
   createBoostTile,
   createBumperTile,
+  createCryoTile,
   createFragileTile,
+  createLaserTile,
   createPortalTile,
   createRelayTile,
+  createTeleportTile,
   createTrapTile,
   TILE_VOID,
 } from '../maze/tileConstants';
@@ -259,6 +262,14 @@ describe('MazePhysics', () => {
 
   it('benchmarks 100 endless maze generations + compilations + transitions well under 50ms', () => {
     const physics = new MazePhysics();
+    // Warm up V8 JIT with distinct seeds so the timed loop measures steady-state work (no WeakMap hits)
+    for (let i = 0; i < 10; i++) {
+      const map = generateMaze(`warmup-seed-${i}`);
+      const compiled = compileMaze(map);
+      physics.resetAt(compiled.startX, BALL_RADIUS, compiled.startZ);
+      physics.shiftPosition(1, DROP_DISTANCE, -1);
+    }
+
     const start = performance.now();
 
     for (let i = 0; i < 100; i++) {
@@ -685,5 +696,199 @@ describe('MazePhysics', () => {
       transitionTargetZ: 0,
     });
     expect(physics.lastRelayActivatedIndex).toBe(-1);
+  });
+
+  it('detects paired teleporter entry, obeys cooldown/blocked guards, and caps exit speed on teleportTo', () => {
+    const maze = compileMaze([
+      [1, 1, 1, 1, 1],
+      [1, createTeleportTile(0), 0, createTeleportTile(0), 1],
+      [1, 1, 1, 1, 1],
+    ]);
+    const physics = new MazePhysics();
+    physics.resetAt(maze.teleporters[0].x, BALL_RADIUS, maze.teleporters[0].z);
+
+    physics.step(1 / 60, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      teleportCooldownActive: false,
+      teleportBlockedIndex: -1,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(physics.lastTeleporterEnteredIndex).toBe(0);
+
+    physics.step(1 / 60, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      teleportCooldownActive: true,
+      teleportBlockedIndex: -1,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(physics.lastTeleporterEnteredIndex).toBe(-1);
+
+    physics.step(1 / 60, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      teleportCooldownActive: false,
+      teleportBlockedIndex: 0,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(physics.lastTeleporterEnteredIndex).toBe(-1);
+
+    physics.vx = 10;
+    physics.vz = 0;
+    physics.teleportTo(maze.teleporters[1].x, maze.teleporters[1].z);
+    expect(physics.x).toBeCloseTo(maze.teleporters[1].x, 5);
+    expect(physics.z).toBeCloseTo(maze.teleporters[1].z, 5);
+    expect(Math.hypot(physics.vx, physics.vz)).toBeLessThanOrEqual(4.61);
+  });
+
+  it('triggers laser fail only when beam is active and ball crosses the beam', () => {
+    const maze = compileMaze([
+      [1, 1, 1],
+      [1, 0, 1],
+      [1, createLaserTile(0, 0), 1],
+      [1, 0, 1],
+      [1, 1, 1],
+    ]);
+    const physics = new MazePhysics();
+    physics.resetAt(maze.lasers[0].x, BALL_RADIUS, maze.lasers[0].z);
+
+    const offRes = physics.step(1 / 60, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      laserActiveByIndex: new Uint8Array([0]),
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(offRes.trigger).toBeNull();
+
+    const onRes = physics.step(1 / 60, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      laserActiveByIndex: new Uint8Array([1]),
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(onRes.trigger?.kind).toBe('laser');
+  });
+
+  it('reduces acceleration grip and preserves more momentum on cryo ice tiles', () => {
+    const floorMaze = compileMaze([
+      [1, 1, 1, 1, 1],
+      [1, 0, 0, 0, 1],
+      [1, 1, 1, 1, 1],
+    ]);
+    const cryoMaze = compileMaze([
+      [1, 1, 1, 1, 1],
+      [1, createCryoTile(), createCryoTile(), createCryoTile(), 1],
+      [1, 1, 1, 1, 1],
+    ]);
+
+    const floorPhys = new MazePhysics();
+    const cryoPhys = new MazePhysics();
+    floorPhys.resetAt(-1, BALL_RADIUS, 0);
+    cryoPhys.resetAt(-1, BALL_RADIUS, 0);
+
+    for (let i = 0; i < 6; i++) {
+      floorPhys.step(1 / 60, {
+        maze: floorMaze,
+        phase: 'idle',
+        controlsEnabled: true,
+        isMobile: false,
+        targetGravityX: 20,
+        targetGravityY: GRAVITY_Y,
+        targetGravityZ: 0,
+        trapProgress: 0,
+        trapPhysicsOpen: false,
+        transitionTargetX: 0,
+        transitionTargetZ: 0,
+      });
+      cryoPhys.step(1 / 60, {
+        maze: cryoMaze,
+        phase: 'idle',
+        controlsEnabled: true,
+        isMobile: false,
+        targetGravityX: 20,
+        targetGravityY: GRAVITY_Y,
+        targetGravityZ: 0,
+        trapProgress: 0,
+        trapPhysicsOpen: false,
+        transitionTargetX: 0,
+        transitionTargetZ: 0,
+      });
+    }
+    expect(cryoPhys.vx).toBeLessThan(floorPhys.vx);
+
+    floorPhys.resetAt(-1, BALL_RADIUS, 0);
+    cryoPhys.resetAt(-1, BALL_RADIUS, 0);
+    floorPhys.vx = 4;
+    cryoPhys.vx = 4;
+    for (let i = 0; i < 15; i++) {
+      floorPhys.step(1 / 60, {
+        maze: floorMaze,
+        phase: 'idle',
+        controlsEnabled: true,
+        isMobile: false,
+        targetGravityX: 0,
+        targetGravityY: GRAVITY_Y,
+        targetGravityZ: 0,
+        trapProgress: 0,
+        trapPhysicsOpen: false,
+        transitionTargetX: 0,
+        transitionTargetZ: 0,
+      });
+      cryoPhys.step(1 / 60, {
+        maze: cryoMaze,
+        phase: 'idle',
+        controlsEnabled: true,
+        isMobile: false,
+        targetGravityX: 0,
+        targetGravityY: GRAVITY_Y,
+        targetGravityZ: 0,
+        trapProgress: 0,
+        trapPhysicsOpen: false,
+        transitionTargetX: 0,
+        transitionTargetZ: 0,
+      });
+    }
+    expect(cryoPhys.vx).toBeGreaterThan(floorPhys.vx);
   });
 });

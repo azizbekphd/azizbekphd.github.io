@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { createRelayKeyGeometry, SharedGeometries } from './sharedGeometries';
+import { createLaserEmitterGeometry, createRelayKeyGeometry, SharedGeometries } from './sharedGeometries';
 
 describe('sharedGeometries', () => {
   it('builds a clean elongated 3D key geometry that fits inside one maze cell', () => {
@@ -43,10 +43,30 @@ describe('sharedGeometries', () => {
     }
   });
 
-  it('constructs and disposes SharedGeometries with relayKey and relayOrbPlane', () => {
+  it('constructs and disposes SharedGeometries with relayKey, relayOrbPlane, and wave 2 geometries', () => {
+    const emitter = createLaserEmitterGeometry();
+    try {
+      const pos = emitter.getAttribute('position');
+      const norm = emitter.getAttribute('normal');
+      expect(pos.count).toBeGreaterThan(0);
+      expect(norm.count).toBe(pos.count);
+      for (let i = 0; i < pos.array.length; i++) {
+        expect(Number.isFinite(pos.array[i])).toBe(true);
+      }
+      for (let i = 0; i < norm.array.length; i++) {
+        expect(Number.isFinite(norm.array[i])).toBe(true);
+      }
+    } finally {
+      emitter.dispose();
+    }
+
     const geometries = new SharedGeometries();
     expect(geometries.relayKey.getAttribute('position').count).toBeGreaterThan(0);
     expect(geometries.relayOrbPlane.getAttribute('position').count).toBe(4);
+    expect(geometries.teleportPad.getAttribute('position').count).toBe(4);
+    expect(geometries.laserEmitter.getAttribute('position').count).toBeGreaterThan(0);
+    expect(geometries.laserBeam.getAttribute('position').count).toBe(4);
+    expect(geometries.cryoPad.getAttribute('position').count).toBe(4);
     expect(() => geometries.dispose()).not.toThrow();
   });
 });

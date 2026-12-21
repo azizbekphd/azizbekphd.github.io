@@ -10,7 +10,10 @@ export type TileType =
   | 'relay'
   | 'fragile'
   | 'boost'
-  | 'bumper';
+  | 'bumper'
+  | 'teleport'
+  | 'laser'
+  | 'cryo';
 
 export interface PortalTile {
   type: 'portal';
@@ -45,6 +48,22 @@ export interface BumperTile {
   type: 'bumper';
 }
 
+export interface TeleportTile {
+  type: 'teleport';
+  pairId: number;
+  color?: string;
+}
+
+export interface LaserTile {
+  type: 'laser';
+  axis: 0 | 1;
+  phase?: number;
+}
+
+export interface CryoTile {
+  type: 'cryo';
+}
+
 export interface StartTile {
   type: 'start';
 }
@@ -57,6 +76,9 @@ export type Tile =
   | FragileTile
   | BoostTile
   | BumperTile
+  | TeleportTile
+  | LaserTile
+  | CryoTile
   | StartTile
   | { type: string; [key: string]: unknown };
 
@@ -89,6 +111,8 @@ export function getTileType(tile: Tile): string {
         return 'start';
       case 10:
         return 'bumper';
+      case 11:
+        return 'cryo';
       default:
         return 'unknown';
     }
@@ -110,7 +134,10 @@ export function isFloor(tile: Tile): boolean {
     type === 'relay' ||
     type === 'fragile' ||
     type === 'boost' ||
-    type === 'bumper'
+    type === 'bumper' ||
+    type === 'teleport' ||
+    type === 'laser' ||
+    type === 'cryo'
   );
 }
 

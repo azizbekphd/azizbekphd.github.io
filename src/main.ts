@@ -1,7 +1,14 @@
 import './index.css';
+import { EndlessProgressTracker } from './app/endlessProgress';
 import { createRouter } from './app/router';
 import { MazeEngine } from './engine/MazeEngine';
+import { parseEndlessSeedTier } from './maze/generator';
 import { createOverlays } from './ui/overlays';
+
+function parseEndlessSeedTierFromPath(path: string): number {
+  const match = path.match(/^\/endless\/([^/]+)$/);
+  return match ? parseEndlessSeedTier(match[1]) : 0;
+}
 
 function bootstrap(): void {
   const root = document.getElementById('root');
@@ -14,19 +21,41 @@ function bootstrap(): void {
 
   const router = createRouter();
   const initialDescriptor = router.init();
+  const endlessProgress = new EndlessProgressTracker();
   const overlays = createOverlays(root, isMobile, () => {
     router.goBack();
   });
   overlays.setCanGoBack(router.canGoBack());
+  overlays.setEndlessRun(
+    endlessProgress.syncFromPath(
+      initialDescriptor.path,
+      'init',
+      parseEndlessSeedTierFromPath(initialDescriptor.path),
+    ),
+  );
 
   const engine = new MazeEngine({
     canvas: overlays.canvas,
     initialDescriptor,
     isMobile,
     initialReady,
-    onNavigate: (path, fromPath) => router.navigate(path, fromPath),
+    onNavigate: (path, fromPath, reason) => {
+      router.navigate(path, fromPath);
+      overlays.setEndlessRun(
+        endlessProgress.syncFromPath(
+          path,
+          reason ?? 'portal',
+          parseEndlessSeedTierFromPath(path),
+        ),
+      );
+    },
     onKeyProgress: (collected, total, justCollected) => {
       overlays.setKeyProgress(collected, total, justCollected);
+    },
+    getNextEndlessTier: () => endlessProgress.getNextEndlessTier(),
+    onRunTimerTick: (elapsedMs) => {
+      endlessProgress.setElapsedMs(elapsedMs);
+      overlays.setEndlessTimer(elapsedMs);
     },
   });
 
@@ -52,6 +81,13 @@ function bootstrap(): void {
   }
 
   const stopPopState = router.subscribe((descriptor, direction) => {
+    overlays.setEndlessRun(
+      endlessProgress.syncFromPath(
+        descriptor.path,
+        'history',
+        parseEndlessSeedTierFromPath(descriptor.path),
+      ),
+    );
     engine.navigateFromHistory(descriptor, direction);
   });
 
@@ -114,7 +150,15 @@ function bootstrap(): void {
   const onPageShow = (event: PageTransitionEvent) => {
     if (!event.persisted) return;
     syncOrientation();
-    engine.navigateToPath(router.syncFromLocation());
+    const restored = router.syncFromLocation();
+    overlays.setEndlessRun(
+      endlessProgress.syncFromPath(
+        restored.path,
+        'init',
+        parseEndlessSeedTierFromPath(restored.path),
+      ),
+    );
+    engine.navigateToPath(restored);
     overlays.setCanGoBack(router.canGoBack());
     engine.resume();
   };

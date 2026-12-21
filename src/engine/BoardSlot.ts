@@ -5,10 +5,13 @@ import {
   KEY_PICKUP_PULSE_SECONDS,
   SLOT_MAX_BOOSTS,
   SLOT_MAX_BUMPERS,
+  SLOT_MAX_CRYOS,
   SLOT_MAX_FLOORS,
   SLOT_MAX_FRAGILE,
+  SLOT_MAX_LASERS,
   SLOT_MAX_PORTALS,
   SLOT_MAX_RELAYS,
+  SLOT_MAX_TELEPORTERS,
   SLOT_MAX_TRAPS,
   SLOT_MAX_WALLS,
 } from './constants';
@@ -48,6 +51,32 @@ function setInstanceTranslation(
 ): void {
   const arr = mesh.instanceMatrix.array as Float32Array;
   const base = index * 16;
+  arr[base + 12] = x;
+  arr[base + 13] = y;
+  arr[base + 14] = z;
+}
+
+function setInstanceTransformY(
+  mesh: THREE.InstancedMesh,
+  index: number,
+  x: number,
+  y: number,
+  z: number,
+  rotY: number,
+): void {
+  const arr = mesh.instanceMatrix.array as Float32Array;
+  const base = index * 16;
+  const c = Math.cos(rotY);
+  const s = Math.sin(rotY);
+  arr[base] = c;
+  arr[base + 1] = 0;
+  arr[base + 2] = -s;
+  arr[base + 4] = 0;
+  arr[base + 5] = 1;
+  arr[base + 6] = 0;
+  arr[base + 8] = s;
+  arr[base + 9] = 0;
+  arr[base + 10] = c;
   arr[base + 12] = x;
   arr[base + 13] = y;
   arr[base + 14] = z;
@@ -119,6 +148,10 @@ export class BoardSlot {
   readonly fragilePlateMesh: THREE.InstancedMesh;
   readonly boostPadMesh: THREE.InstancedMesh;
   readonly bumperMesh: THREE.InstancedMesh;
+  readonly teleportPadMesh: THREE.InstancedMesh;
+  readonly laserEmitterMesh: THREE.InstancedMesh;
+  readonly laserBeamMesh: THREE.InstancedMesh;
+  readonly cryoPadMesh: THREE.InstancedMesh;
   readonly blackHolePitMesh: THREE.Mesh;
   readonly blackHoleRingMesh: THREE.Mesh;
   readonly labelMeshes: THREE.Mesh[] = [];
@@ -166,6 +199,19 @@ export class BoardSlot {
   private readonly bumperGeo: THREE.BufferGeometry;
   private readonly bumperHits = new Float32Array(SLOT_MAX_BUMPERS);
   private readonly bumperHitAttr: THREE.InstancedBufferAttribute;
+
+  private readonly teleportPadGeo: THREE.BufferGeometry;
+  private readonly teleportMetas = new Float32Array(SLOT_MAX_TELEPORTERS * 4);
+  private readonly teleportMetaAttr: THREE.InstancedBufferAttribute;
+  private readonly teleportStates = new Float32Array(SLOT_MAX_TELEPORTERS * 2);
+  private readonly teleportStateAttr: THREE.InstancedBufferAttribute;
+
+  private readonly laserEmitterGeo: THREE.BufferGeometry;
+  private readonly laserBeamGeo: THREE.BufferGeometry;
+  private readonly laserStates = new Float32Array(SLOT_MAX_LASERS * 3);
+  private readonly laserStateAttr: THREE.InstancedBufferAttribute;
+
+  private readonly cryoPadGeo: THREE.BufferGeometry;
 
   private readonly trail: TrailBuffer;
 
@@ -383,6 +429,57 @@ export class BoardSlot {
     this.bumperMesh.receiveShadow = true;
     initIdentityMatrices(this.bumperMesh, SLOT_MAX_BUMPERS);
 
+    this.teleportMetaAttr = new THREE.InstancedBufferAttribute(this.teleportMetas, 4);
+    this.teleportMetaAttr.setUsage(THREE.DynamicDrawUsage);
+    this.teleportStateAttr = new THREE.InstancedBufferAttribute(this.teleportStates, 2);
+    this.teleportStateAttr.setUsage(THREE.DynamicDrawUsage);
+    this.teleportPadGeo = geometries.teleportPad.clone();
+    this.teleportPadGeo.setAttribute('aTeleportMeta', this.teleportMetaAttr);
+    this.teleportPadGeo.setAttribute('aTeleportState', this.teleportStateAttr);
+    this.teleportPadMesh = new THREE.InstancedMesh(
+      this.teleportPadGeo,
+      this.materials.teleportPadMat,
+      SLOT_MAX_TELEPORTERS,
+    );
+    this.teleportPadMesh.renderOrder = 1;
+    initIdentityMatrices(this.teleportPadMesh, SLOT_MAX_TELEPORTERS);
+    // Pre-allocate instanceColor so USE_INSTANCING_COLOR compiles during startup warmup
+    for (let i = 0; i < SLOT_MAX_TELEPORTERS; i++) {
+      this.teleportPadMesh.setColorAt(i, _tempColor.set('#b45cff'));
+    }
+
+    this.laserStateAttr = new THREE.InstancedBufferAttribute(this.laserStates, 3);
+    this.laserStateAttr.setUsage(THREE.DynamicDrawUsage);
+    this.laserEmitterGeo = geometries.laserEmitter.clone();
+    this.laserEmitterGeo.setAttribute('aLaserState', this.laserStateAttr);
+    this.laserEmitterMesh = new THREE.InstancedMesh(
+      this.laserEmitterGeo,
+      this.materials.laserEmitterMat,
+      SLOT_MAX_LASERS,
+    );
+    this.laserEmitterMesh.castShadow = true;
+    this.laserEmitterMesh.receiveShadow = true;
+    initIdentityMatrices(this.laserEmitterMesh, SLOT_MAX_LASERS);
+
+    this.laserBeamGeo = geometries.laserBeam.clone();
+    this.laserBeamGeo.setAttribute('aLaserState', this.laserStateAttr);
+    this.laserBeamMesh = new THREE.InstancedMesh(
+      this.laserBeamGeo,
+      this.materials.laserBeamMat,
+      SLOT_MAX_LASERS,
+    );
+    this.laserBeamMesh.renderOrder = 2;
+    initIdentityMatrices(this.laserBeamMesh, SLOT_MAX_LASERS);
+
+    this.cryoPadGeo = geometries.cryoPad.clone();
+    this.cryoPadMesh = new THREE.InstancedMesh(
+      this.cryoPadGeo,
+      this.materials.cryoPadMat,
+      SLOT_MAX_CRYOS,
+    );
+    this.cryoPadMesh.renderOrder = 1;
+    initIdentityMatrices(this.cryoPadMesh, SLOT_MAX_CRYOS);
+
     this.blackHolePitMesh = new THREE.Mesh(geometries.blackHolePit, this.materials.blackHolePitMat);
     this.blackHolePitMesh.frustumCulled = false;
     this.blackHolePitMesh.visible = false;
@@ -412,6 +509,10 @@ export class BoardSlot {
       this.fragilePlateMesh,
       this.boostPadMesh,
       this.bumperMesh,
+      this.teleportPadMesh,
+      this.laserEmitterMesh,
+      this.laserBeamMesh,
+      this.cryoPadMesh,
       this.blackHolePitMesh,
       this.blackHoleRingMesh,
     );
@@ -535,6 +636,34 @@ export class BoardSlot {
     this.bumperHits[0] = 0.5;
     this.bumperHitAttr.needsUpdate = true;
     commitInstanceWrites(this.bumperMesh, 1);
+
+    setInstanceTranslation(this.teleportPadMesh, 0, 0, -0.043, 0);
+    this.teleportMetas[0] = 0;
+    this.teleportMetas[1] = 1;
+    this.teleportMetas[2] = 0;
+    this.teleportMetas[3] = 0;
+    this.teleportStates[0] = 0.5;
+    this.teleportStates[1] = 0.25;
+    _tempColor.set('#b45cff');
+    this.teleportPadMesh.setColorAt(0, _tempColor);
+    if (this.teleportPadMesh.instanceColor) {
+      this.teleportPadMesh.instanceColor.needsUpdate = true;
+    }
+    commitInstancedAttribute(this.teleportMetaAttr, 1, 4);
+    commitInstancedAttribute(this.teleportStateAttr, 1, 2);
+    commitInstanceWrites(this.teleportPadMesh, 1);
+
+    setInstanceTransformY(this.laserEmitterMesh, 0, 0, -0.05, 0, 0);
+    setInstanceTransformY(this.laserBeamMesh, 0, 0, 0.30, 0, 0);
+    this.laserStates[0] = 1.0;
+    this.laserStates[1] = 0.5;
+    this.laserStates[2] = 1.0;
+    commitInstancedAttribute(this.laserStateAttr, 1, 3);
+    commitInstanceWrites(this.laserEmitterMesh, 1);
+    commitInstanceWrites(this.laserBeamMesh, 1);
+
+    setInstanceTranslation(this.cryoPadMesh, 0, 0, -0.045, 0);
+    commitInstanceWrites(this.cryoPadMesh, 1);
 
     this.setBlackHole(0, 0, BLACK_HOLE_MAX_RADIUS, -1, 0.15);
 
@@ -704,6 +833,52 @@ export class BoardSlot {
     commitInstanceWrites(this.bumperMesh, bumperCount);
     commitInstancedAttribute(this.bumperHitAttr, bumperCount, 1);
 
+    const teleportCount = Math.min(compiled.teleporters.length, SLOT_MAX_TELEPORTERS);
+    for (let i = 0; i < teleportCount; i++) {
+      const tp = compiled.teleporters[i];
+      setInstanceTranslation(this.teleportPadMesh, i, tp.x, -0.043, tp.z);
+      const mBase = i * 4;
+      this.teleportMetas[mBase] = tp.pairId;
+      this.teleportMetas[mBase + 1] = tp.partnerDirX;
+      this.teleportMetas[mBase + 2] = tp.partnerDirZ;
+      this.teleportMetas[mBase + 3] = 0;
+      const sBase = i * 2;
+      this.teleportStates[sBase] = 0;
+      this.teleportStates[sBase + 1] = 0;
+      _tempColor.set(tp.color);
+      this.teleportPadMesh.setColorAt(i, _tempColor);
+    }
+    commitInstanceWrites(this.teleportPadMesh, teleportCount);
+    commitInstancedAttribute(this.teleportMetaAttr, teleportCount, 4);
+    commitInstancedAttribute(this.teleportStateAttr, teleportCount, 2);
+    if (teleportCount > 0 && this.teleportPadMesh.instanceColor) {
+      this.teleportPadMesh.instanceColor.clearUpdateRanges();
+      this.teleportPadMesh.instanceColor.addUpdateRange(0, teleportCount * 3);
+      this.teleportPadMesh.instanceColor.needsUpdate = true;
+    }
+
+    const laserCount = Math.min(compiled.lasers.length, SLOT_MAX_LASERS);
+    for (let i = 0; i < laserCount; i++) {
+      const l = compiled.lasers[i];
+      const rotY = l.axis === 1 ? Math.PI / 2 : 0;
+      setInstanceTransformY(this.laserEmitterMesh, i, l.x, -0.05, l.z, rotY);
+      setInstanceTransformY(this.laserBeamMesh, i, l.x, 0.30, l.z, rotY);
+      const sBase = i * 3;
+      this.laserStates[sBase] = 0;
+      this.laserStates[sBase + 1] = 0;
+      this.laserStates[sBase + 2] = 1;
+    }
+    commitInstanceWrites(this.laserEmitterMesh, laserCount);
+    commitInstanceWrites(this.laserBeamMesh, laserCount);
+    commitInstancedAttribute(this.laserStateAttr, laserCount, 3);
+
+    const cryoCount = Math.min(compiled.cryos.length, SLOT_MAX_CRYOS);
+    for (let i = 0; i < cryoCount; i++) {
+      const c = compiled.cryos[i];
+      setInstanceTranslation(this.cryoPadMesh, i, c.x, -0.045, c.z);
+    }
+    commitInstanceWrites(this.cryoPadMesh, cryoCount);
+
     this.group.visible = true;
   }
 
@@ -738,6 +913,9 @@ export class BoardSlot {
 
     this.materials.bumperMat.transparent = transparent;
     this.materials.bumperMat.needsUpdate = true;
+
+    this.materials.laserEmitterMat.transparent = transparent;
+    this.materials.laserEmitterMat.needsUpdate = true;
 
     this.materials.blackHolePitMat.transparent = transparent;
     this.materials.blackHolePitMat.needsUpdate = true;
@@ -858,6 +1036,20 @@ export class BoardSlot {
     commitInstancedAttribute(this.bumperHitAttr, n, 1);
   }
 
+  updateTeleportStates(count: number, states: Float32Array): void {
+    const n = Math.min(count, SLOT_MAX_TELEPORTERS);
+    if (n <= 0) return;
+    this.teleportStates.set(states.subarray(0, n * 2), 0);
+    commitInstancedAttribute(this.teleportStateAttr, n, 2);
+  }
+
+  updateLaserStates(count: number, states: Float32Array): void {
+    const n = Math.min(count, SLOT_MAX_LASERS);
+    if (n <= 0) return;
+    this.laserStates.set(states.subarray(0, n * 3), 0);
+    commitInstancedAttribute(this.laserStateAttr, n, 3);
+  }
+
   setBallKinematics(x: number, z: number, active: number, heightFade: number): void {
     this.uniforms.uBallPos.value.set(x, z);
     this.uniforms.uBallActive.value = active;
@@ -938,6 +1130,7 @@ export class BoardSlot {
     this.wallMesh.castShadow = enabled;
     this.bumperMesh.castShadow = enabled;
     this.relayKeyMesh.castShadow = enabled;
+    this.laserEmitterMesh.castShadow = enabled;
   }
 
   dispose(): void {
@@ -954,6 +1147,10 @@ export class BoardSlot {
     this.fragilePlateGeo.dispose();
     this.boostPadGeo.dispose();
     this.bumperGeo.dispose();
+    this.teleportPadGeo.dispose();
+    this.laserEmitterGeo.dispose();
+    this.laserBeamGeo.dispose();
+    this.cryoPadGeo.dispose();
     disposeSlotMaterials(this.materials);
   }
 }

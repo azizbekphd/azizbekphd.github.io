@@ -48,6 +48,10 @@ export type SlotMaterialKind =
   | 'fragilePlate'
   | 'boostPad'
   | 'bumper'
+  | 'teleportPad'
+  | 'laserEmitter'
+  | 'laserBeam'
+  | 'cryoPad'
   | 'blackHolePit'
   | 'blackHoleRing'
   | 'label';
@@ -78,6 +82,10 @@ export interface SlotMaterials {
   fragilePlateMat: THREE.MeshLambertMaterial;
   boostPadMat: THREE.MeshBasicMaterial;
   bumperMat: THREE.MeshLambertMaterial;
+  teleportPadMat: THREE.MeshBasicMaterial;
+  laserEmitterMat: THREE.MeshLambertMaterial;
+  laserBeamMat: THREE.MeshBasicMaterial;
+  cryoPadMat: THREE.MeshBasicMaterial;
   blackHolePitMat: THREE.MeshBasicMaterial;
   blackHoleRingMat: THREE.MeshBasicMaterial;
   labelMats: THREE.MeshBasicMaterial[];
@@ -229,6 +237,10 @@ function patchSlotMaterial<
       kind === 'fragilePlate' ||
       kind === 'boostPad' ||
       kind === 'bumper' ||
+      kind === 'teleportPad' ||
+      kind === 'laserEmitter' ||
+      kind === 'laserBeam' ||
+      kind === 'cryoPad' ||
       kind === 'blackHolePit' ||
       kind === 'blackHoleRing';
 
@@ -263,6 +275,11 @@ function patchSlotMaterial<
       vertExtraDecl += 'attribute vec2 aBoostDir;\nvarying vec2 vBoostDir;\n';
     } else if (kind === 'bumper') {
       vertExtraDecl += 'attribute float aBumperHit;\nvarying float vBumperHit;\n';
+    } else if (kind === 'teleportPad') {
+      vertExtraDecl +=
+        'attribute vec4 aTeleportMeta;\nattribute vec2 aTeleportState;\nvarying vec4 vTeleportMeta;\nvarying vec2 vTeleportState;\n';
+    } else if (kind === 'laserEmitter' || kind === 'laserBeam') {
+      vertExtraDecl += 'attribute vec3 aLaserState;\nvarying vec3 vLaserState;\n';
     } else if (kind === 'label') {
       vertExtraDecl += 'uniform vec2 uLabelLocalXZ;\nuniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\n';
     }
@@ -381,6 +398,21 @@ function patchSlotMaterial<
         vBumperHit = aBumperHit;
         float bumpPop = sin( clamp( aBumperHit, 0.0, 1.0 ) * 3.14159 );
         transformed.xz *= 1.0 + 0.16 * bumpPop;`,
+      );
+    } else if (kind === 'teleportPad') {
+      vert = vert.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vLocalPos = position;
+        vTeleportMeta = aTeleportMeta;
+        vTeleportState = aTeleportState;`,
+      );
+    } else if (kind === 'laserEmitter' || kind === 'laserBeam') {
+      vert = vert.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vLocalPos = position;
+        vLaserState = aLaserState;`,
       );
     } else if (kind === 'floor') {
       vert = vert.replace(
@@ -532,6 +564,14 @@ function patchSlotMaterial<
     } else if (kind === 'bumper') {
       fragUniformDecl +=
         'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nvarying float vBumperHit;\n';
+    } else if (kind === 'teleportPad') {
+      fragUniformDecl +=
+        'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform vec2 uBlackHolePos;\nuniform float uBlackHoleRadius;\nuniform float uBlackHoleDir;\nvarying vec4 vTeleportMeta;\nvarying vec2 vTeleportState;\n';
+    } else if (kind === 'laserEmitter' || kind === 'laserBeam') {
+      fragUniformDecl += 'uniform float uTime;\nvarying vec3 vLaserState;\n';
+    } else if (kind === 'cryoPad') {
+      fragUniformDecl +=
+        'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform vec2 uBlackHolePos;\nuniform float uBlackHoleRadius;\nuniform float uBlackHoleDir;\n';
     } else if (kind === 'label') {
       fragUniformDecl += 'uniform vec2 uBallPos;\nuniform float uBallActive;\n';
     }
@@ -1593,6 +1633,183 @@ function patchSlotMaterial<
             totalEmissiveRadiance += neonCol * energy;
           }`,
         );
+    } else if (kind === 'teleportPad') {
+      frag = frag.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          vec3 pairCol = diffuseColor.rgb;
+          float pairId = vTeleportMeta.x;
+          vec2 dirRaw = vTeleportMeta.yz;
+          float dirLen = length( dirRaw );
+          vec2 dir = dirLen > 0.001 ? dirRaw / dirLen : vec2( 1.0, 0.0 );
+          vec2 perp = vec2( -dir.y, dir.x );
+
+          float tpPulse = clamp( vTeleportState.x, 0.0, 1.0 );
+          float cooldown = clamp( vTeleportState.y, 0.0, 1.0 );
+          vec2 p = vLocalPos.xz;
+          float r = length( p );
+          float angle = atan( p.y, p.x );
+
+          float distBall = distance( vRevealCellXZ, uBallPos );
+          float prox = ( 1.0 - smoothstep( 0.35, 2.4, distBall ) ) * uBallActive;
+
+          // Counter-rotating neon vortex rings
+          float outerR = smoothstep( 0.34, 0.356, r ) * ( 1.0 - smoothstep( 0.388, 0.406, r ) );
+          float outerArc = 0.42 + 0.58 * smoothstep( -0.1, 0.9, sin( angle * 3.0 - uTime * 3.4 ) );
+          float midR = smoothstep( 0.24, 0.254, r ) * ( 1.0 - smoothstep( 0.278, 0.294, r ) );
+          float midArc = 0.35 + 0.65 * smoothstep( -0.1, 0.9, sin( angle * 4.0 + uTime * 4.1 ) );
+          float coreGlow = ( 1.0 - smoothstep( 0.0, 0.24, r ) ) * ( 0.28 + 0.16 * sin( uTime * 4.6 - r * 14.0 ) );
+
+          // Pair-specific center SDF rune
+          float runeMask = 0.0;
+          if ( pairId < 0.5 ) {
+            float d1 = abs( abs( p.x ) + abs( p.y ) - 0.145 );
+            float d2 = abs( max( abs( p.x ), abs( p.y ) ) - 0.105 );
+            runeMask = 1.0 - smoothstep( 0.012, 0.026, min( d1, d2 ) );
+          } else if ( pairId < 1.5 ) {
+            float c1 = abs( ( p.y - 0.045 ) - abs( p.x ) * 0.85 );
+            float c2 = abs( ( p.y + 0.045 ) + abs( p.x ) * 0.85 );
+            float box = step( abs( p.x ), 0.125 ) * step( abs( p.y ), 0.15 );
+            runeMask = ( 1.0 - smoothstep( 0.013, 0.028, min( c1, c2 ) ) ) * box;
+          } else {
+            float star = 0.115 + 0.032 * cos( angle * 6.0 + uTime * 1.4 );
+            runeMask = 1.0 - smoothstep( 0.012, 0.026, abs( r - star ) );
+          }
+
+          // Directional rim chevron pointing toward the paired pad
+          float along = dot( p, dir );
+          float across = abs( dot( p, perp ) );
+          float chev = ( 1.0 - smoothstep( 0.012, 0.028, abs( ( along - 0.435 ) + across * 0.9 ) ) ) *
+            step( across, 0.095 ) * step( 0.30, along );
+
+          // Radial cooldown drain arc
+          float normA = fract( ( angle + 1.5707963 ) / 6.2831853 + 1.0 );
+          float cdArc = smoothstep( 0.404, 0.418, r ) * ( 1.0 - smoothstep( 0.440, 0.454, r ) ) *
+            step( normA, cooldown );
+
+          // HDR arrival/departure burst ring
+          float burstR = 0.08 + ( 1.0 - tpPulse * tpPulse ) * 0.38;
+          float burstRing = step( 0.001, tpPulse ) * ( 1.0 - smoothstep( 0.0, 0.075, abs( r - burstR ) ) ) * tpPulse;
+
+          float readyDim = mix( 1.0, 0.45, step( 0.02, cooldown ) );
+          float baseShape = clamp(
+            ( outerR * outerArc + midR * midArc + coreGlow + runeMask * 0.92 + chev * 1.0 ) * readyDim,
+            0.0,
+            1.0
+          );
+          vec3 col = pairCol * ( ( 1.35 + 0.65 * prox ) * baseShape ) +
+            vec3( 1.0, 0.96, 1.0 ) * ( runeMask * 0.55 * readyDim + cdArc * 1.3 + burstRing * 2.4 );
+          float alpha = clamp( baseShape + cdArc * 0.85 + burstRing * 0.95, 0.0, 1.0 );
+          diffuseColor.rgb = col;
+          diffuseColor.a *= alpha;
+        }`,
+      );
+    } else if (kind === 'laserEmitter') {
+      frag = frag
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          {
+            float lActive = clamp( vLaserState.x, 0.0, 1.0 );
+            float lWarn = clamp( vLaserState.y, 0.0, 1.0 );
+            float innerLens = step( abs( vLocalPos.x ), 0.425 ) * step( 0.22, vLocalPos.y ) * step( vLocalPos.y, 0.38 ) * step( abs( vLocalPos.z ), 0.095 );
+            float topLed = step( 0.41, abs( vLocalPos.x ) ) * step( abs( vLocalPos.x ), 0.49 ) * step( 0.445, vLocalPos.y ) * step( abs( vLocalPos.z ), 0.075 );
+            float lensMask = clamp( innerLens + topLed, 0.0, 1.0 );
+            vec3 bodyCol = vec3( 0.20, 0.22, 0.27 ) * ( 0.78 + 0.35 * smoothstep( 0.04, 0.46, vLocalPos.y ) );
+            vec3 stateCol = mix(
+              mix( vec3( 0.45, 0.08, 0.12 ), vec3( 1.0, 0.56, 0.10 ), lWarn ),
+              vec3( 1.0, 0.18, 0.30 ),
+              lActive
+            );
+            diffuseColor.rgb = mix( bodyCol, stateCol, lensMask * 0.9 );
+          }`,
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          {
+            float lActive = clamp( vLaserState.x, 0.0, 1.0 );
+            float lWarn = clamp( vLaserState.y, 0.0, 1.0 );
+            float lPulse = vLaserState.z;
+            float innerLens = step( abs( vLocalPos.x ), 0.425 ) * step( 0.22, vLocalPos.y ) * step( vLocalPos.y, 0.38 ) * step( abs( vLocalPos.z ), 0.095 );
+            float topLed = step( 0.41, abs( vLocalPos.x ) ) * step( abs( vLocalPos.x ), 0.49 ) * step( 0.445, vLocalPos.y ) * step( abs( vLocalPos.z ), 0.075 );
+            float lensMask = clamp( innerLens + topLed, 0.0, 1.0 );
+            float warnBlink = 0.6 + 0.4 * sin( uTime * 24.0 );
+            vec3 glowCol = mix(
+              mix( vec3( 0.65, 0.08, 0.14 ) * 0.55, vec3( 1.4, 0.72, 0.12 ) * warnBlink, lWarn ),
+              vec3( 2.8, 0.48, 0.70 ) * ( 0.85 + 0.3 * lPulse ),
+              lActive
+            );
+            totalEmissiveRadiance += glowCol * lensMask;
+          }`,
+        );
+    } else if (kind === 'laserBeam') {
+      frag = frag.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          float lActive = clamp( vLaserState.x, 0.0, 1.0 );
+          float lWarn = clamp( vLaserState.y, 0.0, 1.0 );
+          float lPulse = vLaserState.z;
+          float across = abs( vLocalPos.z );
+          float alongAbs = abs( vLocalPos.x );
+          float endFade = 1.0 - smoothstep( 0.41, 0.46, alongAbs );
+          float endFlare = smoothstep( 0.33, 0.44, alongAbs ) * ( 1.0 - smoothstep( 0.0, 0.11, across ) );
+
+          // Subtle dashed standby guide when off
+          float dash = step( 0.45, fract( ( vLocalPos.x + 0.5 ) * 7.0 ) );
+          float standbyLine = ( 1.0 - smoothstep( 0.005, 0.018, across ) ) * dash * 0.22 * ( 1.0 - max( lWarn, lActive ) );
+
+          // Warning strobing targeting line
+          float warnStrobe = 0.55 + 0.45 * sin( uTime * 28.0 );
+          float warnLine = ( 1.0 - smoothstep( 0.008, 0.036, across ) ) * lWarn * warnStrobe * ( 1.0 - lActive );
+
+          // Blazing HDR active laser beam + traveling plasma crackle
+          float crackle = 0.84 + 0.16 * sin( vLocalPos.x * 26.0 - uTime * 42.0 );
+          float beamCore = ( 1.0 - smoothstep( 0.008, 0.042, across ) ) * lActive * crackle;
+          float beamAura = ( 1.0 - smoothstep( 0.015, 0.16, across ) ) * lActive * ( 0.72 + 0.28 * lPulse );
+
+          vec3 col =
+            vec3( 0.8, 0.16, 0.22 ) * standbyLine +
+            mix( vec3( 1.4, 0.65, 0.10 ), vec3( 2.2, 1.4, 0.5 ), 0.35 ) * ( warnLine * 1.15 + endFlare * lWarn * 0.9 ) +
+            vec3( 1.9, 0.08, 0.26 ) * beamAura +
+            vec3( 3.6, 1.4, 1.8 ) * ( beamCore + endFlare * lActive * 0.85 );
+
+          float alpha = clamp(
+            ( standbyLine + warnLine * 0.88 + beamCore + beamAura * 0.75 + endFlare * max( lWarn, lActive ) * 0.65 ) * endFade,
+            0.0,
+            1.0
+          );
+          diffuseColor.rgb = col;
+          diffuseColor.a *= alpha;
+        }`,
+      );
+    } else if (kind === 'cryoPad') {
+      frag = frag.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          vec2 p = vLocalPos.xz;
+          float edge = 0.49 - max( abs( p.x ), abs( p.y ) );
+          float bevel = 1.0 - smoothstep( 0.0, 0.065, edge );
+          float facetA = 1.0 - smoothstep( 0.0, 0.020, abs( sin( ( p.x * 5.2 + p.y * 3.1 ) * 1.6 ) ) );
+          float facetB = 1.0 - smoothstep( 0.0, 0.018, abs( sin( ( p.x * 2.8 - p.y * 6.4 ) * 1.5 ) ) );
+          float hairline = clamp( facetA * 0.55 + facetB * 0.45, 0.0, 1.0 );
+
+          vec2 fragXZ = vRevealCellXZ + p;
+          float glintBand = smoothstep( 0.82, 0.99, sin( ( fragXZ.x + fragXZ.y ) * 1.9 - uTime * 1.4 ) );
+          float distBall = distance( fragXZ, uBallPos );
+          float prox = ( 1.0 - smoothstep( 0.18, 0.88, distBall ) ) * uBallActive;
+          float frostSparkle = smoothstep( 0.65, 0.98, sin( fragXZ.x * 19.0 + uTime * 3.5 ) * cos( fragXZ.y * 21.0 - uTime * 2.8 ) ) * ( 0.25 + 0.75 * prox );
+
+          vec3 baseIce = mix( vec3( 0.45, 0.88, 1.0 ), vec3( 0.88, 0.98, 1.0 ), clamp( hairline * 0.45 + bevel * 0.45 + glintBand * 0.35, 0.0, 1.0 ) );
+          float intensity = 0.88 + bevel * 0.45 + glintBand * 0.38 + prox * 0.55 + frostSparkle * 0.85;
+          float alpha = clamp( 0.34 + bevel * 0.42 + hairline * 0.16 + glintBand * 0.14 + prox * 0.28 + frostSparkle * 0.35, 0.0, 0.88 );
+          diffuseColor.rgb = baseIce * intensity;
+          diffuseColor.a *= alpha;
+        }`,
+      );
     } else if (kind === 'blackHolePit') {
       frag = frag.replace(
         '#include <color_fragment>',
@@ -1721,13 +1938,18 @@ function patchSlotMaterial<
       kind === 'relayOrb' ||
       kind === 'fragilePlate' ||
       kind === 'boostPad' ||
+      kind === 'teleportPad' ||
+      kind === 'laserBeam' ||
+      kind === 'cryoPad' ||
       kind === 'blackHoleRing';
     const blackHoleCutoutGuard =
       kind === 'floor' ||
       kind === 'bevel' ||
       kind === 'relayPad' ||
       kind === 'fragilePlate' ||
-      kind === 'boostPad'
+      kind === 'boostPad' ||
+      kind === 'teleportPad' ||
+      kind === 'cryoPad'
         ? 'if ( uBlackHoleRadius > 0.001 && distance( vRevealCellXZ + vLocalPos.xz, uBlackHolePos ) < uBlackHoleRadius ) discard;'
         : kind === 'trapDoor'
           ? 'if ( uBlackHoleRadius > 0.001 && distance( vRevealCellXZ + vLocalPos.xz + vSlideDir * vTrapState.x * 0.9, uBlackHolePos ) < uBlackHoleRadius ) discard;'
@@ -2035,6 +2257,49 @@ export function createSlotMaterials(uniforms: SlotRevealUniforms): SlotMaterials
     { cacheKey: 'maze-slot-lambert-bumper', kind: 'bumper' },
   );
 
+  const teleportPadMat = patchSlotMaterial(
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      toneMapped: false,
+      transparent: true,
+      depthWrite: false,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-basic-teleport-pad', kind: 'teleportPad' },
+  );
+
+  const laserEmitterMat = patchSlotMaterial(
+    new THREE.MeshLambertMaterial({
+      color: '#343844',
+      transparent: false,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-lambert-laser-emitter', kind: 'laserEmitter' },
+  );
+
+  const laserBeamMat = patchSlotMaterial(
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      toneMapped: false,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-basic-laser-beam', kind: 'laserBeam' },
+  );
+
+  const cryoPadMat = patchSlotMaterial(
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      toneMapped: false,
+      transparent: true,
+      depthWrite: false,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-basic-cryo-pad', kind: 'cryoPad' },
+  );
+
   const blackHolePitMat = patchSlotMaterial(
     new THREE.MeshBasicMaterial({
       color: '#ffffff',
@@ -2097,6 +2362,10 @@ export function createSlotMaterials(uniforms: SlotRevealUniforms): SlotMaterials
     fragilePlateMat,
     boostPadMat,
     bumperMat,
+    teleportPadMat,
+    laserEmitterMat,
+    laserBeamMat,
+    cryoPadMat,
     blackHolePitMat,
     blackHoleRingMat,
     labelMats,
@@ -2123,6 +2392,10 @@ export function disposeSlotMaterials(materials: SlotMaterials): void {
   materials.fragilePlateMat.dispose();
   materials.boostPadMat.dispose();
   materials.bumperMat.dispose();
+  materials.teleportPadMat.dispose();
+  materials.laserEmitterMat.dispose();
+  materials.laserBeamMat.dispose();
+  materials.cryoPadMat.dispose();
   materials.blackHolePitMat.dispose();
   materials.blackHoleRingMat.dispose();
   for (const mat of materials.labelMats) {

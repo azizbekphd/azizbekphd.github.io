@@ -120,9 +120,15 @@ export function mazeFromPath(path: string): MazeDescriptor {
   return getOrCreateStatic('/', () => buildDescriptor('home', '/', levelHome));
 }
 
-export function resolvePortalDestination(destinationId: string, currentPath: string): MazeDescriptor {
+export function resolvePortalDestination(
+  destinationId: string,
+  currentPath: string,
+  nextEndlessTier = 0,
+): MazeDescriptor {
   if (destinationId === 'endless') {
-    return mazeFromPath(`/endless/${randomSeed()}`);
+    const tier = Math.min(3, Math.max(0, Math.floor(nextEndlessTier)));
+    const seed = tier > 0 ? `t${tier}-${randomSeed()}` : randomSeed();
+    return mazeFromPath(`/endless/${seed}`);
   }
   if (destinationId === 'endless/retry') {
     const match = currentPath.match(/^\/endless\/([^/]+)/);

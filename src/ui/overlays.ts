@@ -1,9 +1,13 @@
+import { formatRunTime, type EndlessRunSnapshot } from '../app/endlessProgress';
+
 export interface AppOverlays {
   canvas: HTMLCanvasElement;
   setReady: (ready: boolean) => void;
   setOrientationBlocked: (isLandscape: boolean) => void;
   setCanGoBack: (canGoBack: boolean) => void;
   setKeyProgress: (collected: number, total: number, justCollected: boolean) => void;
+  setEndlessRun: (snapshot: EndlessRunSnapshot) => void;
+  setEndlessTimer: (elapsedMs: number) => void;
   dispose: () => void;
 }
 
@@ -553,6 +557,81 @@ export function createOverlays(
     }
   };
 
+  const runHud = document.createElement('div');
+  runHud.className = 'run-hud';
+
+  const runLvlItem = document.createElement('span');
+  runLvlItem.className = 'run-hud__item';
+  const runLvlLabel = document.createElement('span');
+  runLvlLabel.className = 'run-hud__label';
+  runLvlLabel.textContent = 'LVL';
+  const runLvlVal = document.createElement('span');
+  runLvlVal.className = 'run-hud__value';
+  runLvlVal.textContent = '1';
+  const runTierBadge = document.createElement('span');
+  runTierBadge.className = 'run-hud__tier is-hidden';
+  runTierBadge.textContent = 'T1';
+  runLvlItem.append(runLvlLabel, runLvlVal, runTierBadge);
+
+  const runSep1 = document.createElement('span');
+  runSep1.className = 'run-hud__sep';
+  runSep1.setAttribute('aria-hidden', 'true');
+
+  const runTimerEl = document.createElement('span');
+  runTimerEl.className = 'run-hud__timer';
+  runTimerEl.textContent = '00:00.0';
+
+  const runSep2 = document.createElement('span');
+  runSep2.className = 'run-hud__sep';
+  runSep2.setAttribute('aria-hidden', 'true');
+
+  const runBestItem = document.createElement('span');
+  runBestItem.className = 'run-hud__item run-hud__best';
+  const runBestLabel = document.createElement('span');
+  runBestLabel.className = 'run-hud__label';
+  runBestLabel.textContent = 'BEST';
+  const runBestVal = document.createElement('span');
+  runBestVal.className = 'run-hud__value';
+  runBestVal.textContent = '0';
+  runBestItem.append(runBestLabel, runBestVal);
+
+  runHud.append(runLvlItem, runSep1, runTimerEl, runSep2, runBestItem);
+  shell.appendChild(runHud);
+
+  const runHudSlot = initOverlaySlot(runHud, false);
+  let runActive = false;
+  let lastFormattedTime = '00:00.0';
+
+  const syncRunHudVisibility = () => {
+    setOverlayVisible(runHudSlot, runActive && ready && !landscape);
+  };
+
+  const setEndlessTimer = (elapsedMs: number) => {
+    const formatted = formatRunTime(elapsedMs);
+    if (formatted === lastFormattedTime) return;
+    lastFormattedTime = formatted;
+    runTimerEl.textContent = formatted;
+  };
+
+  const setEndlessRun = (snapshot: EndlessRunSnapshot) => {
+    runActive = snapshot.active;
+    runLvlLabel.textContent = snapshot.streak > 0 ? 'STREAK' : 'LVL';
+    runLvlVal.textContent = String(snapshot.streak > 0 ? snapshot.streak : snapshot.levelNumber);
+    runTierBadge.textContent = `T${snapshot.tier}`;
+    runTierBadge.classList.toggle('is-hidden', snapshot.tier < 1);
+    runBestVal.textContent = String(snapshot.bestStreak);
+    runBestItem.classList.toggle('is-new-best', snapshot.isNewBest);
+    setEndlessTimer(snapshot.elapsedMs);
+    syncRunHudVisibility();
+  };
+
+  const disposeRunHud = () => {
+    if (runHudSlot.hideTimer !== null) {
+      window.clearTimeout(runHudSlot.hideTimer);
+      runHudSlot.hideTimer = null;
+    }
+  };
+
   const syncBackVisibility = () => {
     const backVisible = canGoBack && ready && !landscape;
     backButton.disabled = !backVisible;
@@ -561,6 +640,7 @@ export function createOverlays(
   };
   syncBackVisibility();
   syncKeyHudVisibility();
+  syncRunHudVisibility();
 
   if (!isMobile) {
     root.replaceChildren(shell);
@@ -573,12 +653,15 @@ export function createOverlays(
         syncBackVisibility();
       },
       setKeyProgress,
+      setEndlessRun,
+      setEndlessTimer,
       dispose() {
         if (backSlot.hideTimer !== null) {
           window.clearTimeout(backSlot.hideTimer);
           backSlot.hideTimer = null;
         }
         disposeKeyHud();
+        disposeRunHud();
         backButton.removeEventListener('click', onBackClick);
         shell.remove();
       },
@@ -641,6 +724,7 @@ export function createOverlays(
     setOverlayVisible(tapSlot, !landscape && !ready);
     syncBackVisibility();
     syncKeyHudVisibility();
+    syncRunHudVisibility();
   };
 
   return {
@@ -658,12 +742,15 @@ export function createOverlays(
       syncBackVisibility();
     },
     setKeyProgress,
+    setEndlessRun,
+    setEndlessTimer,
     dispose() {
       if (backSlot.hideTimer !== null) {
         window.clearTimeout(backSlot.hideTimer);
         backSlot.hideTimer = null;
       }
       disposeKeyHud();
+      disposeRunHud();
       backButton.removeEventListener('click', onBackClick);
       if (tapSlot.hideTimer !== null) {
         window.clearTimeout(tapSlot.hideTimer);

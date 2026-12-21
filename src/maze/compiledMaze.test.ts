@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   CELL_BOOST,
   CELL_BUMPER,
+  CELL_CRYO,
   CELL_FLOOR,
   CELL_FRAGILE,
+  CELL_LASER,
   CELL_PORTAL,
   CELL_RELAY,
   CELL_START,
+  CELL_TELEPORT,
   CELL_TRAP,
   CELL_VOID,
   CELL_WALL,
@@ -25,9 +28,12 @@ import { levelHome } from './levels';
 import {
   createBoostTile,
   createBumperTile,
+  createCryoTile,
   createFragileTile,
+  createLaserTile,
   createPortalTile,
   createRelayTile,
+  createTeleportTile,
   createTrapTile,
   TILE_VOID,
 } from './tileConstants';
@@ -279,5 +285,39 @@ describe('compiledMaze', () => {
 
     expect(compiled.portals).toHaveLength(1);
     expect(compiled.portals[0].locked).toBe(true);
+  });
+
+  it('compiles paired teleporters with partner directions, pulsed lasers, and cryo tiles', () => {
+    const map = [
+      [1, 1, 1, 1, 1],
+      [1, createTeleportTile(0, '#b45cff'), createCryoTile(), createTeleportTile(0, '#b45cff'), 1],
+      [1, createLaserTile(0, 1.25), 0, createLaserTile(1, -0.25), 1],
+      [1, 9, 0, 0, 1],
+      [1, 1, 1, 1, 1],
+    ];
+    const compiled = compileMaze(map);
+
+    expect(compiled.floorCount).toBe(9);
+    expect(compiled.cells[1 * 5 + 1]).toBe(CELL_TELEPORT);
+    expect(compiled.cells[1 * 5 + 3]).toBe(CELL_TELEPORT);
+    expect(compiled.teleporterIndexByCell[1 * 5 + 1]).toBe(0);
+    expect(compiled.teleporterIndexByCell[1 * 5 + 3]).toBe(1);
+    expect(compiled.teleporters).toHaveLength(2);
+    expect(compiled.teleporters[0].targetIndex).toBe(1);
+    expect(compiled.teleporters[1].targetIndex).toBe(0);
+    expect(compiled.teleporters[0].partnerDirX).toBeCloseTo(1, 5);
+    expect(compiled.teleporters[0].partnerDirZ).toBeCloseTo(0, 5);
+    expect(compiled.teleporters[1].partnerDirX).toBeCloseTo(-1, 5);
+    expect(compiled.teleporters[1].partnerDirZ).toBeCloseTo(0, 5);
+
+    expect(compiled.cells[2 * 5 + 1]).toBe(CELL_LASER);
+    expect(compiled.laserIndexByCell[2 * 5 + 1]).toBe(0);
+    expect(compiled.lasers[0].axis).toBe(0);
+    expect(compiled.lasers[0].phase).toBeCloseTo(0.25, 5);
+    expect(compiled.lasers[1].axis).toBe(1);
+    expect(compiled.lasers[1].phase).toBeCloseTo(0.75, 5);
+
+    expect(compiled.cells[1 * 5 + 2]).toBe(CELL_CRYO);
+    expect(compiled.cryos).toEqual([{ x: 0, z: -1 }]);
   });
 });

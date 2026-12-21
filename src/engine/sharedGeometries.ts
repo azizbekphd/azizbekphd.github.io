@@ -128,6 +128,43 @@ export function createRelayKeyGeometry(): THREE.ExtrudeGeometry {
   return geo;
 }
 
+export function createLaserEmitterGeometry(): THREE.BufferGeometry {
+  const left = new THREE.BoxGeometry(0.09, 0.42, 0.24).toNonIndexed();
+  left.translate(-0.455, 0.25, 0);
+  const right = new THREE.BoxGeometry(0.09, 0.42, 0.24).toNonIndexed();
+  right.translate(0.455, 0.25, 0);
+
+  const lPos = left.getAttribute('position').array as Float32Array;
+  const rPos = right.getAttribute('position').array as Float32Array;
+  const lNorm = left.getAttribute('normal').array as Float32Array;
+  const rNorm = right.getAttribute('normal').array as Float32Array;
+  const lUv = left.getAttribute('uv').array as Float32Array;
+  const rUv = right.getAttribute('uv').array as Float32Array;
+
+  const positions = new Float32Array(lPos.length + rPos.length);
+  positions.set(lPos, 0);
+  positions.set(rPos, lPos.length);
+
+  const normals = new Float32Array(lNorm.length + rNorm.length);
+  normals.set(lNorm, 0);
+  normals.set(rNorm, lNorm.length);
+
+  const uvs = new Float32Array(lUv.length + rUv.length);
+  uvs.set(lUv, 0);
+  uvs.set(rUv, lUv.length);
+
+  left.dispose();
+  right.dispose();
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
 export class SharedGeometries {
   readonly wallBox: THREE.BoxGeometry;
   readonly floorPlane: THREE.PlaneGeometry;
@@ -148,6 +185,10 @@ export class SharedGeometries {
   readonly fragilePlate: THREE.BoxGeometry;
   readonly boostPad: THREE.PlaneGeometry;
   readonly bumperBody: THREE.LatheGeometry;
+  readonly teleportPad: THREE.PlaneGeometry;
+  readonly laserEmitter: THREE.BufferGeometry;
+  readonly laserBeam: THREE.PlaneGeometry;
+  readonly cryoPad: THREE.PlaneGeometry;
   readonly blackHolePit: THREE.LatheGeometry;
   readonly blackHoleRing: THREE.PlaneGeometry;
   readonly labelPlane: THREE.PlaneGeometry;
@@ -215,6 +256,17 @@ export class SharedGeometries {
 
     this.bumperBody = createBumperBodyGeometry(32);
 
+    this.teleportPad = new THREE.PlaneGeometry(0.94, 0.94);
+    this.teleportPad.rotateX(-Math.PI / 2);
+
+    this.laserEmitter = createLaserEmitterGeometry();
+
+    this.laserBeam = new THREE.PlaneGeometry(0.92, 0.34);
+    this.laserBeam.rotateX(-Math.PI / 2);
+
+    this.cryoPad = new THREE.PlaneGeometry(0.98, 0.98);
+    this.cryoPad.rotateX(-Math.PI / 2);
+
     this.blackHolePit = createBlackHoleFunnelGeometry(1.0, 2.6, 48);
 
     this.blackHoleRing = new THREE.PlaneGeometry(3.6, 3.6);
@@ -246,6 +298,10 @@ export class SharedGeometries {
     this.fragilePlate.dispose();
     this.boostPad.dispose();
     this.bumperBody.dispose();
+    this.teleportPad.dispose();
+    this.laserEmitter.dispose();
+    this.laserBeam.dispose();
+    this.cryoPad.dispose();
     this.blackHolePit.dispose();
     this.blackHoleRing.dispose();
     this.labelPlane.dispose();

@@ -1,5 +1,13 @@
-import { getTileType, isWall } from './types';
-import type { BoostTile, LevelMap, PortalTile, RelayTile, Tile, TrapTile } from './types';
+import type {
+  BoostTile,
+  LaserTile,
+  LevelMap,
+  PortalTile,
+  RelayTile,
+  TeleportTile,
+  TrapTile,
+} from './types';
+import { TELEPORT_PAIR_COLORS } from './tileConstants';
 import { withPerfMeasure } from '../utils/perf';
 
 export const CELL_FLOOR = 0;
@@ -12,6 +20,9 @@ export const CELL_RELAY = 6;
 export const CELL_FRAGILE = 7;
 export const CELL_BOOST = 8;
 export const CELL_BUMPER = 9;
+export const CELL_TELEPORT = 10;
+export const CELL_LASER = 11;
+export const CELL_CRYO = 12;
 
 export const WALL_MASK_N = 1 << 0;
 export const WALL_MASK_S = 1 << 1;
@@ -62,6 +73,28 @@ export interface CompiledBumper {
   z: number;
 }
 
+export interface CompiledTeleporter {
+  x: number;
+  z: number;
+  pairId: number;
+  targetIndex: number;
+  partnerDirX: number;
+  partnerDirZ: number;
+  color: string;
+}
+
+export interface CompiledLaser {
+  x: number;
+  z: number;
+  axis: 0 | 1;
+  phase: number;
+}
+
+export interface CompiledCryo {
+  x: number;
+  z: number;
+}
+
 export interface CompiledMaze {
   width: number;
   height: number;
@@ -74,6 +107,8 @@ export interface CompiledMaze {
   fragileIndexByCell: Int16Array;
   boostIndexByCell: Int16Array;
   bumperIndexByCell: Int16Array;
+  teleporterIndexByCell: Int16Array;
+  laserIndexByCell: Int16Array;
   wallPositions: Float32Array;
   wallCount: number;
   wallWallMasks: Uint8Array;
@@ -89,6 +124,9 @@ export interface CompiledMaze {
   fragiles: CompiledFragile[];
   boosts: CompiledBoost[];
   bumpers: CompiledBumper[];
+  teleporters: CompiledTeleporter[];
+  lasers: CompiledLaser[];
+  cryos: CompiledCryo[];
   startX: number;
   startZ: number;
 }
@@ -114,7 +152,13 @@ function getTrapSlideDirection(map: LevelMap, x: number, z: number): [number, nu
     const nx = x + dx;
     const nz = z + dz;
     if (nz < 0 || nz >= height || nx < 0 || nx >= width) continue;
-    if (isWall(map[nz][nx])) return [dx, dz];
+    const neighbor = map[nz][nx];
+    if (
+      neighbor === 1 ||
+      (typeof neighbor === 'object' && neighbor !== null && neighbor.type === 'wall')
+    ) {
+      return [dx, dz];
+    }
   }
   return [0, -1];
 }
@@ -143,10 +187,6 @@ function computeCellWallMask(
   return mask;
 }
 
-function isPortalTile(cell: Tile): cell is PortalTile {
-  return getTileType(cell) === 'portal';
-}
-
 function normalizePhase(raw: number): number {
   return ((raw % 1) + 1) % 1;
 }
@@ -163,18 +203,8 @@ export function compileMaze(map: LevelMap): CompiledMaze {
     const halfHeight = height * 0.5;
 
     const cells = new Uint8Array(cellCount);
-    const portalIndexByCell = new Int16Array(cellCount);
-    portalIndexByCell.fill(-1);
-    const trapIndexByCell = new Int16Array(cellCount);
-    trapIndexByCell.fill(-1);
-    const relayIndexByCell = new Int16Array(cellCount);
-    relayIndexByCell.fill(-1);
-    const fragileIndexByCell = new Int16Array(cellCount);
-    fragileIndexByCell.fill(-1);
-    const boostIndexByCell = new Int16Array(cellCount);
-    boostIndexByCell.fill(-1);
-    const bumperIndexByCell = new Int16Array(cellCount);
-    bumperIndexByCell.fill(-1);
+    const entityIndexByCell = new Int16Array(cellCount);
+    entityIndexByCell.fill(-1);
 
     const wallPositions = new Float32Array(cellCount * 2);
     const floorPositions = new Float32Array(cellCount * 2);
@@ -186,6 +216,9 @@ export function compileMaze(map: LevelMap): CompiledMaze {
     const fragiles: CompiledFragile[] = [];
     const boosts: CompiledBoost[] = [];
     const bumpers: CompiledBumper[] = [];
+    const teleporters: CompiledTeleporter[] = [];
+    const lasers: CompiledLaser[] = [];
+    const cryos: CompiledCryo[] = [];
 
     let startX = 0;
     let startZ = 0;
@@ -198,10 +231,192 @@ export function compileMaze(map: LevelMap): CompiledMaze {
       for (let x = 0; x < width; x++) {
         const cell = row[x];
         const idx = rowOffset + x;
-        const type = getTileType(cell);
         const wx = x - halfWidth + 0.5;
 
-        if (type === 'wall') {
+        if (typeof cell === 'number') {
+          if (cell === 1) {
+            cells[idx] = CELL_WALL;
+            const base = wallCount * 2;
+            wallPositions[base] = wx;
+            wallPositions[base + 1] = wz;
+            wallCount++;
+          } else if (cell === 0) {
+            cells[idx] = CELL_FLOOR;
+            const base = floorCount * 2;
+            floorPositions[base] = wx;
+            floorPositions[base + 1] = wz;
+            floorCount++;
+          } else if (cell === 11) {
+            cells[idx] = CELL_CRYO;
+            const base = floorCount * 2;
+            floorPositions[base] = wx;
+            floorPositions[base + 1] = wz;
+            floorCount++;
+            cryos.push({ x: wx, z: wz });
+          } else if (cell === 8) {
+            cells[idx] = CELL_FRAGILE;
+            entityIndexByCell[idx] = fragiles.length;
+            fragiles.push({ x: wx, z: wz });
+          } else if (cell === 7) {
+            cells[idx] = CELL_RELAY;
+            const base = floorCount * 2;
+            floorPositions[base] = wx;
+            floorPositions[base + 1] = wz;
+            floorCount++;
+            entityIndexByCell[idx] = relays.length;
+            relays.push({ x: wx, z: wz, color: '#ffbe2e' });
+          } else if (cell === 9) {
+            cells[idx] = CELL_START;
+            const base = floorCount * 2;
+            floorPositions[base] = wx;
+            floorPositions[base + 1] = wz;
+            floorCount++;
+            if (!foundStart) {
+              startX = wx;
+              startZ = wz;
+              foundStart = true;
+            }
+          } else if (cell === 10) {
+            cells[idx] = CELL_BUMPER;
+            const base = floorCount * 2;
+            floorPositions[base] = wx;
+            floorPositions[base + 1] = wz;
+            floorCount++;
+            entityIndexByCell[idx] = bumpers.length;
+            bumpers.push({ x: wx, z: wz });
+          } else if (cell === 6) {
+            cells[idx] = CELL_TRAP;
+            const [slideDirX, slideDirZ] = getTrapSlideDirection(map, x, z);
+            entityIndexByCell[idx] = traps.length;
+            traps.push({
+              x: wx,
+              z: wz,
+              slideDirX,
+              slideDirZ,
+              phase: 0,
+            });
+          } else if (cell === -1) {
+            cells[idx] = CELL_VOID;
+          } else {
+            cells[idx] = CELL_FLOOR;
+            const base = floorCount * 2;
+            floorPositions[base] = wx;
+            floorPositions[base + 1] = wz;
+            floorCount++;
+          }
+          continue;
+        }
+
+        const type = cell.type;
+        if (type === 'trap') {
+          cells[idx] = CELL_TRAP;
+          const [slideDirX, slideDirZ] = getTrapSlideDirection(map, x, z);
+          const rawPhase =
+            typeof (cell as TrapTile).phase === 'number' ? ((cell as TrapTile).phase as number) : 0;
+          entityIndexByCell[idx] = traps.length;
+          traps.push({
+            x: wx,
+            z: wz,
+            slideDirX,
+            slideDirZ,
+            phase: normalizePhase(rawPhase),
+          });
+        } else if (type === 'teleport') {
+          cells[idx] = CELL_TELEPORT;
+          const base = floorCount * 2;
+          floorPositions[base] = wx;
+          floorPositions[base + 1] = wz;
+          floorCount++;
+          const tpTile = cell as TeleportTile;
+          const pairId = typeof tpTile.pairId === 'number' ? tpTile.pairId : 0;
+          const color =
+            typeof tpTile.color === 'string'
+              ? tpTile.color
+              : TELEPORT_PAIR_COLORS[Math.abs(pairId) % TELEPORT_PAIR_COLORS.length];
+          entityIndexByCell[idx] = teleporters.length;
+          teleporters.push({
+            x: wx,
+            z: wz,
+            pairId,
+            targetIndex: -1,
+            partnerDirX: 1,
+            partnerDirZ: 0,
+            color,
+          });
+        } else if (type === 'laser') {
+          cells[idx] = CELL_LASER;
+          const base = floorCount * 2;
+          floorPositions[base] = wx;
+          floorPositions[base + 1] = wz;
+          floorCount++;
+          const laserTile = cell as LaserTile;
+          const axis: 0 | 1 = laserTile.axis === 1 ? 1 : 0;
+          const rawPhase = typeof laserTile.phase === 'number' ? laserTile.phase : 0;
+          entityIndexByCell[idx] = lasers.length;
+          lasers.push({
+            x: wx,
+            z: wz,
+            axis,
+            phase: normalizePhase(rawPhase),
+          });
+        } else if (type === 'boost') {
+          cells[idx] = CELL_BOOST;
+          const base = floorCount * 2;
+          floorPositions[base] = wx;
+          floorPositions[base + 1] = wz;
+          floorCount++;
+          const boostTile = cell as BoostTile;
+          const rawDX = typeof boostTile.dirX === 'number' ? boostTile.dirX : 1;
+          const rawDZ = typeof boostTile.dirZ === 'number' ? boostTile.dirZ : 0;
+          const len = Math.hypot(rawDX, rawDZ);
+          const dirX = len > 1e-6 ? rawDX / len : 1;
+          const dirZ = len > 1e-6 ? rawDZ / len : 0;
+          entityIndexByCell[idx] = boosts.length;
+          boosts.push({ x: wx, z: wz, dirX, dirZ });
+        } else if (type === 'portal') {
+          const pTile = cell as PortalTile;
+          cells[idx] = CELL_PORTAL;
+          entityIndexByCell[idx] = portals.length;
+          portals.push({
+            x: wx,
+            z: wz,
+            destination: pTile.destination,
+            label: pTile.label,
+            color: pTile.color,
+            locked: Boolean(pTile.locked),
+          });
+        } else if (type === 'relay') {
+          cells[idx] = CELL_RELAY;
+          const base = floorCount * 2;
+          floorPositions[base] = wx;
+          floorPositions[base + 1] = wz;
+          floorCount++;
+          const color =
+            typeof (cell as RelayTile).color === 'string'
+              ? ((cell as RelayTile).color as string)
+              : '#ffbe2e';
+          entityIndexByCell[idx] = relays.length;
+          relays.push({ x: wx, z: wz, color });
+        } else if (type === 'fragile') {
+          cells[idx] = CELL_FRAGILE;
+          entityIndexByCell[idx] = fragiles.length;
+          fragiles.push({ x: wx, z: wz });
+        } else if (type === 'bumper') {
+          cells[idx] = CELL_BUMPER;
+          const base = floorCount * 2;
+          floorPositions[base] = wx;
+          floorPositions[base + 1] = wz;
+          floorCount++;
+          entityIndexByCell[idx] = bumpers.length;
+          bumpers.push({ x: wx, z: wz });
+        } else if (type === 'cryo') {
+          cells[idx] = CELL_CRYO;
+          const base = floorCount * 2;
+          floorPositions[base] = wx;
+          floorPositions[base + 1] = wz;
+          floorCount++;
+          cryos.push({ x: wx, z: wz });
+        } else if (type === 'wall') {
           cells[idx] = CELL_WALL;
           const base = wallCount * 2;
           wallPositions[base] = wx;
@@ -218,78 +433,6 @@ export function compileMaze(map: LevelMap): CompiledMaze {
             startZ = wz;
             foundStart = true;
           }
-        } else if (type === 'floor') {
-          cells[idx] = CELL_FLOOR;
-          const base = floorCount * 2;
-          floorPositions[base] = wx;
-          floorPositions[base + 1] = wz;
-          floorCount++;
-        } else if (type === 'trap') {
-          cells[idx] = CELL_TRAP;
-          const [slideDirX, slideDirZ] = getTrapSlideDirection(map, x, z);
-          const rawPhase =
-            typeof cell === 'object' && cell !== null && typeof (cell as TrapTile).phase === 'number'
-              ? ((cell as TrapTile).phase as number)
-              : 0;
-          trapIndexByCell[idx] = traps.length;
-          traps.push({
-            x: wx,
-            z: wz,
-            slideDirX,
-            slideDirZ,
-            phase: normalizePhase(rawPhase),
-          });
-        } else if (type === 'relay') {
-          cells[idx] = CELL_RELAY;
-          const base = floorCount * 2;
-          floorPositions[base] = wx;
-          floorPositions[base + 1] = wz;
-          floorCount++;
-          const color =
-            typeof cell === 'object' &&
-            cell !== null &&
-            typeof (cell as RelayTile).color === 'string'
-              ? ((cell as RelayTile).color as string)
-              : '#ffbe2e';
-          relayIndexByCell[idx] = relays.length;
-          relays.push({ x: wx, z: wz, color });
-        } else if (type === 'fragile') {
-          cells[idx] = CELL_FRAGILE;
-          fragileIndexByCell[idx] = fragiles.length;
-          fragiles.push({ x: wx, z: wz });
-        } else if (type === 'boost') {
-          cells[idx] = CELL_BOOST;
-          const base = floorCount * 2;
-          floorPositions[base] = wx;
-          floorPositions[base + 1] = wz;
-          floorCount++;
-          const boostTile = typeof cell === 'object' && cell !== null ? (cell as BoostTile) : null;
-          const rawDX = boostTile && typeof boostTile.dirX === 'number' ? boostTile.dirX : 1;
-          const rawDZ = boostTile && typeof boostTile.dirZ === 'number' ? boostTile.dirZ : 0;
-          const len = Math.hypot(rawDX, rawDZ);
-          const dirX = len > 1e-6 ? rawDX / len : 1;
-          const dirZ = len > 1e-6 ? rawDZ / len : 0;
-          boostIndexByCell[idx] = boosts.length;
-          boosts.push({ x: wx, z: wz, dirX, dirZ });
-        } else if (type === 'bumper') {
-          cells[idx] = CELL_BUMPER;
-          const base = floorCount * 2;
-          floorPositions[base] = wx;
-          floorPositions[base + 1] = wz;
-          floorCount++;
-          bumperIndexByCell[idx] = bumpers.length;
-          bumpers.push({ x: wx, z: wz });
-        } else if (isPortalTile(cell)) {
-          cells[idx] = CELL_PORTAL;
-          portalIndexByCell[idx] = portals.length;
-          portals.push({
-            x: wx,
-            z: wz,
-            destination: cell.destination,
-            label: cell.label,
-            color: cell.color,
-            locked: Boolean(cell.locked),
-          });
         } else if (type === 'void') {
           cells[idx] = CELL_VOID;
         } else {
@@ -299,6 +442,26 @@ export function compileMaze(map: LevelMap): CompiledMaze {
           floorPositions[base + 1] = wz;
           floorCount++;
         }
+      }
+    }
+
+    // Link paired teleporters and precompute normalized direction vector toward each twin
+    for (let i = 0; i < teleporters.length; i++) {
+      const a = teleporters[i];
+      if (a.targetIndex !== -1) continue;
+      for (let j = i + 1; j < teleporters.length; j++) {
+        const b = teleporters[j];
+        if (b.pairId !== a.pairId || b.targetIndex !== -1) continue;
+        a.targetIndex = j;
+        b.targetIndex = i;
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const len = Math.hypot(dx, dz) || 1;
+        a.partnerDirX = dx / len;
+        a.partnerDirZ = dz / len;
+        b.partnerDirX = -dx / len;
+        b.partnerDirZ = -dz / len;
+        break;
       }
     }
 
@@ -340,12 +503,14 @@ export function compileMaze(map: LevelMap): CompiledMaze {
       halfWidth,
       halfHeight,
       cells,
-      portalIndexByCell,
-      trapIndexByCell,
-      relayIndexByCell,
-      fragileIndexByCell,
-      boostIndexByCell,
-      bumperIndexByCell,
+      portalIndexByCell: entityIndexByCell,
+      trapIndexByCell: entityIndexByCell,
+      relayIndexByCell: entityIndexByCell,
+      fragileIndexByCell: entityIndexByCell,
+      boostIndexByCell: entityIndexByCell,
+      bumperIndexByCell: entityIndexByCell,
+      teleporterIndexByCell: entityIndexByCell,
+      laserIndexByCell: entityIndexByCell,
       wallPositions: wallPositions.subarray(0, wallCount * 2),
       wallCount,
       wallWallMasks,
@@ -361,6 +526,9 @@ export function compileMaze(map: LevelMap): CompiledMaze {
       fragiles,
       boosts,
       bumpers,
+      teleporters,
+      lasers,
+      cryos,
       startX,
       startZ,
     };

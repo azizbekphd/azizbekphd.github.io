@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { SLOT_MAX_FLOORS, SLOT_MAX_WALLS } from '../engine/constants';
 import { CELL_BUMPER, CELL_WALL, compileMaze } from './compiledMaze';
-import { generateMaze } from './generator';
+import { generateMaze, getSizeForTier, parseEndlessSeedTier } from './generator';
 import { getTileType, type PortalTile, type TrapTile } from './types';
 
 function isPortalTile(value: unknown): value is PortalTile {
@@ -161,5 +162,41 @@ describe('generateMaze', () => {
       expect(relaysFound).toBeGreaterThanOrEqual(2);
       expect(relaysFound).toBeLessThanOrEqual(3);
     }
+  });
+
+  it('places wave 2 mechanics (teleporters, lasers, cryo) and scales across tiers within slot limits', () => {
+    expect(parseEndlessSeedTier('plain')).toBe(0);
+    expect(parseEndlessSeedTier('t1-abc')).toBe(1);
+    expect(parseEndlessSeedTier('t2-xyz')).toBe(2);
+    expect(parseEndlessSeedTier('t3-999')).toBe(3);
+    expect(getSizeForTier(0)).toBe(21);
+    expect(getSizeForTier(1)).toBe(23);
+    expect(getSizeForTier(2)).toBe(25);
+    expect(getSizeForTier(3)).toBe(25);
+
+    const t0 = compileMaze(generateMaze('tier-seed-a'));
+    expect(t0.width).toBe(21);
+    expect(t0.teleporters.length).toBeGreaterThanOrEqual(2);
+    expect(t0.teleporters.length % 2).toBe(0);
+    expect(t0.lasers.length).toBeGreaterThan(0);
+    expect(t0.cryos.length).toBeGreaterThan(0);
+    expect(t0.wallCount).toBeLessThanOrEqual(SLOT_MAX_WALLS);
+    expect(t0.floorCount).toBeLessThanOrEqual(SLOT_MAX_FLOORS);
+
+    const t1 = compileMaze(generateMaze('t1-seed-b'));
+    expect(t1.width).toBe(23);
+    expect(t1.wallCount).toBeLessThanOrEqual(SLOT_MAX_WALLS);
+    expect(t1.floorCount).toBeLessThanOrEqual(SLOT_MAX_FLOORS);
+
+    const t3 = compileMaze(generateMaze('t3-seed-c'));
+    expect(t3.width).toBe(25);
+    expect(t3.relays.length).toBeGreaterThanOrEqual(3);
+    expect(t3.relays.length).toBeLessThanOrEqual(4);
+    expect(t3.teleporters.length).toBe(4);
+    expect(t3.teleporters.every((tp) => tp.targetIndex >= 0)).toBe(true);
+    expect(t3.lasers.length).toBeGreaterThan(0);
+    expect(t3.cryos.length).toBeGreaterThan(0);
+    expect(t3.wallCount).toBeLessThanOrEqual(SLOT_MAX_WALLS);
+    expect(t3.floorCount).toBeLessThanOrEqual(SLOT_MAX_FLOORS);
   });
 });
