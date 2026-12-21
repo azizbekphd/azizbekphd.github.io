@@ -8,10 +8,6 @@ export interface SlotRevealUniforms {
   uRevealCenter: { value: THREE.Vector2 };
   uRevealRadius: { value: number };
   uRevealSoftness: { value: number };
-  uTrapProgress: { value: number };
-  uTrapWarning: { value: number };
-  uTrapPulse: { value: number };
-  uTrapAngle: { value: number };
   uTime: { value: number };
   uBallPos: { value: THREE.Vector2 };
   uBallActive: { value: number };
@@ -20,6 +16,11 @@ export interface SlotRevealUniforms {
   uTrailBounds: { value: THREE.Vector4 };
   uImpactPos: { value: THREE.Vector2 };
   uImpactState: { value: THREE.Vector2 };
+  uImpactColor: { value: THREE.Color };
+  uRelayTargets: { value: THREE.Vector4[] };
+  uNextPortalGuide: { value: THREE.Vector4 };
+  uPortalLockInfo: { value: THREE.Vector3 };
+  uKeyPickupPulse: { value: THREE.Vector2 };
   uBlackHolePos: { value: THREE.Vector2 };
   uBlackHoleRadius: { value: number };
   uBlackHoleDir: { value: number };
@@ -37,8 +38,16 @@ export type SlotMaterialKind =
   | 'portalPit'
   | 'trapPit'
   | 'portalRing'
+  | 'portalShield'
   | 'trapRing'
   | 'trapDoor'
+  | 'relayPad'
+  | 'relayKey'
+  | 'relayOrb'
+  | 'fragilePit'
+  | 'fragilePlate'
+  | 'boostPad'
+  | 'bumper'
   | 'blackHolePit'
   | 'blackHoleRing'
   | 'label';
@@ -59,7 +68,16 @@ export interface SlotMaterials {
   trapPitMat: THREE.MeshBasicMaterial;
   trapDoorMat: THREE.MeshLambertMaterial;
   portalRingMat: THREE.MeshBasicMaterial;
+  portalShieldMat: THREE.MeshBasicMaterial;
   trapRingMat: THREE.MeshBasicMaterial;
+  relayPadMat: THREE.MeshBasicMaterial;
+  relayKeyMat: THREE.MeshLambertMaterial;
+  relayKeyDepthMat: THREE.MeshDepthMaterial;
+  relayOrbMat: THREE.MeshBasicMaterial;
+  fragilePitMat: THREE.MeshBasicMaterial;
+  fragilePlateMat: THREE.MeshLambertMaterial;
+  boostPadMat: THREE.MeshBasicMaterial;
+  bumperMat: THREE.MeshLambertMaterial;
   blackHolePitMat: THREE.MeshBasicMaterial;
   blackHoleRingMat: THREE.MeshBasicMaterial;
   labelMats: THREE.MeshBasicMaterial[];
@@ -73,10 +91,6 @@ export function createSlotUniforms(): SlotRevealUniforms {
     uRevealCenter: { value: new THREE.Vector2(0, 0) },
     uRevealRadius: { value: REVEAL_RADIUS_MIN },
     uRevealSoftness: { value: REVEAL_SOFTNESS },
-    uTrapProgress: { value: 0.0 },
-    uTrapWarning: { value: 0.0 },
-    uTrapPulse: { value: 1.0 },
-    uTrapAngle: { value: 0.0 },
     uTime: { value: 0.0 },
     uBallPos: { value: new THREE.Vector2(0, 0) },
     uBallActive: { value: 0.0 },
@@ -90,6 +104,13 @@ export function createSlotUniforms(): SlotRevealUniforms {
     uTrailBounds: { value: new THREE.Vector4(1e6, 1e6, -1e6, -1e6) },
     uImpactPos: { value: new THREE.Vector2(0, 0) },
     uImpactState: { value: new THREE.Vector2(1.0, 0.0) },
+    uImpactColor: { value: new THREE.Color('#24c8ff') },
+    uRelayTargets: {
+      value: Array.from({ length: 4 }, () => new THREE.Vector4(0, 0, 0, 0)),
+    },
+    uNextPortalGuide: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uPortalLockInfo: { value: new THREE.Vector3(0, 0, 1) },
+    uKeyPickupPulse: { value: new THREE.Vector2(10.0, 0.0) },
     uBlackHolePos: { value: new THREE.Vector2(0, 0) },
     uBlackHoleRadius: { value: 0.0 },
     uBlackHoleDir: { value: -1.0 },
@@ -132,6 +153,48 @@ const SURFACE_NOISE_GLSL = `
   }
 `;
 
+const RELAY_KEY_MOTION_GLSL = `
+  vec3 relayKeyRotateVec( vec3 v, float angleY, float tiltX, float tiltZ ) {
+    float cx = cos( tiltX );
+    float sx = sin( tiltX );
+    vec3 rx = vec3( v.x, v.y * cx - v.z * sx, v.y * sx + v.z * cx );
+    float cz = cos( tiltZ );
+    float sz = sin( tiltZ );
+    vec3 rz = vec3( rx.x * cz - rx.y * sz, rx.x * sz + rx.y * cz, rx.z );
+    float cy = cos( angleY );
+    float sy = sin( angleY );
+    return vec3( rz.x * cy - rz.z * sy, rz.y, rz.x * sy + rz.z * cy );
+  }
+  void relayKeyEvalMotion(
+    float rawState,
+    vec2 cellXZ,
+    float timeVal,
+    vec2 ballPos,
+    float ballActive,
+    out float kScale,
+    out float kAngleY,
+    out float kTiltX,
+    out float kTiltZ,
+    out float kLiftY
+  ) {
+    float cCollect = clamp( rawState, 0.0, 1.0 );
+    float isCollected = step( 0.001, cCollect );
+    float prox = ( 1.0 - smoothstep( 0.45, 2.2, distance( cellXZ, ballPos ) ) ) * ballActive * ( 1.0 - isCollected );
+    float phase = cellXZ.x * 1.1 + cellXZ.y * 0.7;
+    float popScale = 1.0 + 0.56 * smoothstep( 0.0, 0.24, cCollect ) - 0.08 * smoothstep( 0.24, 0.45, cCollect );
+    float dissolveScale = 1.0 - smoothstep( 0.62, 0.98, cCollect );
+    kScale = max( 0.001, mix( 1.0 + 0.12 * prox, popScale * dissolveScale, isCollected ) );
+    kAngleY = timeVal * 1.15 + phase + cCollect * cCollect * 15.0;
+    float wobbleFade = 1.0 - smoothstep( 0.0, 0.24, cCollect );
+    kTiltX = 0.20 * sin( timeVal * 2.1 + phase ) * wobbleFade;
+    kTiltZ = 0.16 * cos( timeVal * 1.7 + phase ) * wobbleFade;
+    float idleLift = sin( timeVal * 2.8 + phase ) * 0.045 + 0.06 * prox;
+    float s2 = smoothstep( 0.58, 1.0, cCollect );
+    float collectLift = smoothstep( 0.0, 0.48, cCollect ) * 0.95 + ( s2 > 0.0001 ? pow( s2, 1.6 ) * 1.05 : 0.0 );
+    kLiftY = mix( idleLift, collectLift, isCollected );
+  }
+`;
+
 function patchSlotMaterial<
   T extends THREE.MeshStandardMaterial | THREE.MeshLambertMaterial | THREE.MeshBasicMaterial,
 >(
@@ -156,8 +219,16 @@ function patchSlotMaterial<
       kind === 'portalPit' ||
       kind === 'trapPit' ||
       kind === 'portalRing' ||
+      kind === 'portalShield' ||
       kind === 'trapRing' ||
       kind === 'trapDoor' ||
+      kind === 'relayPad' ||
+      kind === 'relayKey' ||
+      kind === 'relayOrb' ||
+      kind === 'fragilePit' ||
+      kind === 'fragilePlate' ||
+      kind === 'boostPad' ||
+      kind === 'bumper' ||
       kind === 'blackHolePit' ||
       kind === 'blackHoleRing';
 
@@ -170,32 +241,146 @@ function patchSlotMaterial<
     } else if (kind === 'wall') {
       vertExtraDecl +=
         'attribute float aWallMask;\nvarying vec4 vWallEdges;\nvarying vec4 vWallCorners;\nvarying vec3 vLocalNormal;\nvarying vec3 vWallRightView;\nvarying vec3 vWallUpView;\nvarying vec3 vWallFwdView;\n';
+    } else if (kind === 'trapPit') {
+      vertExtraDecl += 'attribute vec4 aTrapState;\nvarying vec4 vTrapState;\n';
     } else if (kind === 'trapDoor') {
-      vertExtraDecl += 'attribute vec2 aSlideDir;\nvarying vec2 vSlideDir;\nuniform float uTrapProgress;\n';
+      vertExtraDecl +=
+        'attribute vec2 aSlideDir;\nattribute vec4 aTrapState;\nvarying vec2 vSlideDir;\nvarying vec4 vTrapState;\n';
     } else if (kind === 'trapRing') {
-      vertExtraDecl += 'uniform float uTrapProgress;\nuniform float uTrapPulse;\n';
+      vertExtraDecl += 'attribute vec4 aTrapState;\nvarying vec4 vTrapState;\n';
+    } else if (kind === 'relayPad') {
+      vertExtraDecl += 'attribute float aRelayState;\nvarying float vRelayState;\n';
+    } else if (kind === 'relayKey') {
+      vertExtraDecl += `attribute float aRelayState;\nvarying float vRelayState;\nuniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\n${RELAY_KEY_MOTION_GLSL}\n`;
+    } else if (kind === 'relayOrb') {
+      vertExtraDecl +=
+        'attribute vec4 aOrbPosDir;\nattribute vec4 aOrbState;\nvarying vec4 vOrbState;\n';
+    } else if (kind === 'portalShield') {
+      vertExtraDecl += 'uniform vec4 uNextPortalGuide;\n';
+    } else if (kind === 'fragilePlate') {
+      vertExtraDecl += 'attribute vec2 aFragileState;\nvarying vec2 vFragileState;\nuniform float uTime;\n';
+    } else if (kind === 'boostPad') {
+      vertExtraDecl += 'attribute vec2 aBoostDir;\nvarying vec2 vBoostDir;\n';
+    } else if (kind === 'bumper') {
+      vertExtraDecl += 'attribute float aBumperHit;\nvarying float vBumperHit;\n';
     } else if (kind === 'label') {
       vertExtraDecl += 'uniform vec2 uLabelLocalXZ;\nuniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\n';
     }
 
     let vert = shader.vertexShader.replace('#include <common>', `#include <common>\n${vertExtraDecl}`);
 
-    if (kind === 'trapDoor') {
+    if (kind === 'trapPit') {
+      vert = vert.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vLocalPos = position;
+        vTrapState = aTrapState;`,
+      );
+    } else if (kind === 'trapDoor') {
       vert = vert.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vLocalPos = position;
         vSlideDir = aSlideDir;
-        transformed.x += aSlideDir.x * uTrapProgress * 0.9;
-        transformed.z += aSlideDir.y * uTrapProgress * 0.9;
-        transformed.y -= uTrapProgress * 0.055;`,
+        vTrapState = aTrapState;
+        transformed.x += aSlideDir.x * aTrapState.x * 0.9;
+        transformed.z += aSlideDir.y * aTrapState.x * 0.9;
+        transformed.y -= aTrapState.x * 0.055;`,
       );
     } else if (kind === 'trapRing') {
       vert = vert.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vLocalPos = position;
-        transformed.xz *= mix( 1.0, uTrapPulse, uTrapProgress );`,
+        vTrapState = aTrapState;
+        transformed.xz *= mix( 1.0, aTrapState.z, aTrapState.x );`,
+      );
+    } else if (kind === 'relayPad') {
+      vert = vert.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vLocalPos = position;
+        vRelayState = aRelayState;`,
+      );
+    } else if (kind === 'relayKey') {
+      vert = vert
+        .replace(
+          '#include <beginnormal_vertex>',
+          `#include <beginnormal_vertex>
+          {
+            vec2 rknCellXZ = vec2( 0.0 );
+            #ifdef USE_INSTANCING
+              rknCellXZ = ( instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xz;
+            #endif
+            float rknScale, rknAngleY, rknTiltX, rknTiltZ, rknLiftY;
+            relayKeyEvalMotion( aRelayState, rknCellXZ, uTime, uBallPos, uBallActive, rknScale, rknAngleY, rknTiltX, rknTiltZ, rknLiftY );
+            objectNormal = relayKeyRotateVec( objectNormal, rknAngleY, rknTiltX, rknTiltZ );
+          }`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vLocalPos = position;
+          vRelayState = aRelayState;
+          {
+            vec2 rkCellXZ = vec2( 0.0 );
+            #ifdef USE_INSTANCING
+              rkCellXZ = ( instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xz;
+            #endif
+            float rkScale, rkAngleY, rkTiltX, rkTiltZ, rkLiftY;
+            relayKeyEvalMotion( aRelayState, rkCellXZ, uTime, uBallPos, uBallActive, rkScale, rkAngleY, rkTiltX, rkTiltZ, rkLiftY );
+            transformed = relayKeyRotateVec( transformed, rkAngleY, rkTiltX, rkTiltZ ) * rkScale;
+            transformed.y += rkLiftY;
+          }`,
+        );
+    } else if (kind === 'relayOrb') {
+      vert = vert.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vLocalPos = position;
+        vOrbState = aOrbState;
+        if ( aOrbState.w < 0.5 ) {
+          transformed = vec3( 0.0 );
+        } else {
+          float oLen = length( aOrbPosDir.zw );
+          vec2 oDir = oLen > 0.0001 ? aOrbPosDir.zw / oLen : vec2( 1.0, 0.0 );
+          vec2 oRot = vec2( transformed.x * oDir.x - transformed.z * oDir.y, transformed.x * oDir.y + transformed.z * oDir.x );
+          transformed = vec3( oRot.x + aOrbPosDir.x, transformed.y + aOrbState.y, oRot.y + aOrbPosDir.y );
+        }`,
+      );
+    } else if (kind === 'fragilePlate') {
+      vert = vert.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vLocalPos = position;
+        vFragileState = aFragileState;
+        vec2 fCellXZ = vec2( 0.0 );
+        #ifdef USE_INSTANCING
+          fCellXZ = ( instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xz;
+        #endif
+        float fCrack = clamp( aFragileState.x, 0.0, 1.0 );
+        float fFall = clamp( aFragileState.y, 0.0, 1.0 );
+        float tremor = fCrack * ( 1.0 - fFall ) * 0.022;
+        transformed.x += sin( uTime * 68.0 + fCellXZ.x * 13.7 + fCellXZ.y * 7.3 ) * tremor;
+        transformed.z += cos( uTime * 74.0 + fCellXZ.y * 11.1 - fCellXZ.x * 5.9 ) * tremor;
+        transformed.xz *= 1.0 - 0.18 * fFall;
+        transformed.y -= 0.68 * fFall * fFall;`,
+      );
+    } else if (kind === 'boostPad') {
+      vert = vert.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vLocalPos = position;
+        vBoostDir = aBoostDir;`,
+      );
+    } else if (kind === 'bumper') {
+      vert = vert.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vLocalPos = position;
+        vBumperHit = aBumperHit;
+        float bumpPop = sin( clamp( aBumperHit, 0.0, 1.0 ) * 3.14159 );
+        transformed.xz *= 1.0 + 0.16 * bumpPop;`,
       );
     } else if (kind === 'floor') {
       vert = vert.replace(
@@ -236,7 +421,11 @@ function patchSlotMaterial<
     const cellXZExpr =
       kind === 'label'
         ? 'vRevealCellXZ = uLabelLocalXZ;'
-        : `#ifdef USE_INSTANCING
+        : kind === 'portalShield'
+          ? 'vRevealCellXZ = uNextPortalGuide.xy;'
+          : kind === 'relayOrb'
+            ? 'vRevealCellXZ = aOrbPosDir.xy;'
+            : `#ifdef USE_INSTANCING
           vRevealCellXZ = ( instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xz;
         #else
           vRevealCellXZ = vec2( 0.0 );
@@ -266,6 +455,10 @@ function patchSlotMaterial<
         uniform vec4 uTrailBounds;
         uniform vec2 uImpactPos;
         uniform vec2 uImpactState;
+        uniform vec3 uImpactColor;
+        uniform vec4 uRelayTargets[4];
+        uniform vec4 uNextPortalGuide;
+        uniform vec2 uKeyPickupPulse;
         uniform vec2 uBlackHolePos;
         uniform float uBlackHoleRadius;
         uniform float uBlackHoleDir;
@@ -289,6 +482,7 @@ function patchSlotMaterial<
         uniform float uBallActive;
         uniform vec2 uImpactPos;
         uniform vec2 uImpactState;
+        uniform vec3 uImpactColor;
         uniform vec2 uBlackHolePos;
         uniform float uBlackHoleRadius;
         uniform float uBlackHoleDir;
@@ -303,6 +497,8 @@ function patchSlotMaterial<
       `;
     } else if (kind === 'portalPit' || kind === 'portalRing') {
       fragUniformDecl += 'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\n';
+    } else if (kind === 'portalShield') {
+      fragUniformDecl += 'uniform float uTime;\nuniform vec3 uPortalLockInfo;\n';
     } else if (kind === 'bevel') {
       fragUniformDecl +=
         'uniform vec2 uBlackHolePos;\nuniform float uBlackHoleRadius;\nuniform float uBlackHoleDir;\n';
@@ -311,13 +507,31 @@ function patchSlotMaterial<
         'uniform float uTime;\nuniform vec2 uBlackHolePos;\nuniform float uBlackHoleRadius;\nuniform float uBlackHoleDir;\nuniform float uBlackHoleAge;\n';
     } else if (kind === 'trapPit') {
       fragUniformDecl +=
-        'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform float uTrapProgress;\nuniform vec3 uOpenColor;\n';
+        'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform vec3 uOpenColor;\nvarying vec4 vTrapState;\n';
     } else if (kind === 'trapDoor') {
       fragUniformDecl +=
-        'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform float uTrapProgress;\nuniform float uTrapWarning;\nuniform vec2 uBlackHolePos;\nuniform float uBlackHoleRadius;\nuniform float uBlackHoleDir;\nuniform vec3 uClosedColor;\nuniform vec3 uWarnColor;\nuniform vec3 uOpenColor;\nvarying vec2 vSlideDir;\n';
+        'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform vec2 uBlackHolePos;\nuniform float uBlackHoleRadius;\nuniform float uBlackHoleDir;\nuniform vec3 uClosedColor;\nuniform vec3 uWarnColor;\nuniform vec3 uOpenColor;\nvarying vec2 vSlideDir;\nvarying vec4 vTrapState;\n';
     } else if (kind === 'trapRing') {
       fragUniformDecl +=
-        'uniform float uTime;\nuniform float uTrapAngle;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform float uTrapProgress;\nuniform float uTrapWarning;\nuniform vec3 uClosedColor;\nuniform vec3 uWarnColor;\nuniform vec3 uOpenColor;\n';
+        'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform vec3 uClosedColor;\nuniform vec3 uWarnColor;\nuniform vec3 uOpenColor;\nvarying vec4 vTrapState;\n';
+    } else if (kind === 'relayPad') {
+      fragUniformDecl +=
+        'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform vec2 uBlackHolePos;\nuniform float uBlackHoleRadius;\nuniform float uBlackHoleDir;\nvarying float vRelayState;\n';
+    } else if (kind === 'relayKey') {
+      fragUniformDecl += 'uniform float uTime;\nvarying float vRelayState;\n';
+    } else if (kind === 'relayOrb') {
+      fragUniformDecl += 'uniform float uTime;\nvarying vec4 vOrbState;\n';
+    } else if (kind === 'fragilePit') {
+      fragUniformDecl += 'uniform float uTime;\n';
+    } else if (kind === 'fragilePlate') {
+      fragUniformDecl +=
+        'uniform float uTime;\nuniform vec2 uBlackHolePos;\nuniform float uBlackHoleRadius;\nuniform float uBlackHoleDir;\nvarying vec2 vFragileState;\n';
+    } else if (kind === 'boostPad') {
+      fragUniformDecl +=
+        'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nuniform vec2 uBlackHolePos;\nuniform float uBlackHoleRadius;\nuniform float uBlackHoleDir;\nvarying vec2 vBoostDir;\n';
+    } else if (kind === 'bumper') {
+      fragUniformDecl +=
+        'uniform float uTime;\nuniform vec2 uBallPos;\nuniform float uBallActive;\nvarying float vBumperHit;\n';
     } else if (kind === 'label') {
       fragUniformDecl += 'uniform vec2 uBallPos;\nuniform float uBallActive;\n';
     }
@@ -449,8 +663,63 @@ function patchSlotMaterial<
               float ringBand = 1.0 - smoothstep( 0.015, bandW, ringDelta );
               float ringCore = 1.0 - smoothstep( 0.0, coreW, ringDelta );
               float floorRipple = ( ringBand * ( 0.10 + 0.34 * floorGrout ) + ringCore * ( 0.14 + 0.42 * floorGrout ) ) * impFade;
-              vec3 rippleCol = mix( vec3( 0.14, 0.78, 1.0 ), vec3( 0.80, 0.96, 1.0 ), ringCore * 0.65 );
+              vec3 rippleCol = mix( uImpactColor, mix( uImpactColor, vec3( 1.0 ), 0.72 ), ringCore * 0.65 );
               totalEmissiveRadiance += rippleCol * floorRipple;
+            }
+
+            if ( uBallActive > 0.01 && floorBallDist > 0.36 && floorBallDist < 0.68 ) {
+              vec2 dirFromBall = ( floorBoardXZ - uBallPos ) / max( floorBallDist, 0.0001 );
+              float tickRadial = 1.0 - smoothstep( 0.012, 0.056, abs( floorBallDist - 0.50 ) );
+              for ( int i = 0; i < 4; i ++ ) {
+                vec4 rt = uRelayTargets[ i ];
+                if ( rt.z > 0.5 ) {
+                  vec2 toRelay = rt.xy - uBallPos;
+                  float rDist = length( toRelay );
+                  if ( rDist > 1.0 ) {
+                    vec2 rDir = toRelay / rDist;
+                    float align = dot( dirFromBall, rDir );
+                    float arc = smoothstep( 0.88, 0.985, align );
+                    float tip = 1.0 - smoothstep( 0.0, 0.08, abs( floorBallDist - ( 0.49 + 0.08 * arc ) ) );
+                    float distFade = smoothstep( 1.0, 2.2, rDist );
+                    float pulse = 0.78 + 0.22 * sin( uTime * 4.5 + float( i ) * 1.7 );
+                    totalEmissiveRadiance += vec3( 1.0, 0.76, 0.16 ) * ( arc * max( tickRadial, tip * 0.8 ) * distFade * pulse * 0.92 * uBallActive );
+                  }
+                }
+              }
+              if ( uNextPortalGuide.z > 0.5 && uNextPortalGuide.w > 0.5 ) {
+                vec2 toNext = uNextPortalGuide.xy - uBallPos;
+                float nDist = length( toNext );
+                if ( nDist > 1.0 ) {
+                  vec2 nDir = toNext / nDist;
+                  float align = dot( dirFromBall, nDir );
+                  float arc = smoothstep( 0.84, 0.985, align );
+                  float tip = 1.0 - smoothstep( 0.0, 0.09, abs( floorBallDist - ( 0.49 + 0.10 * arc ) ) );
+                  float distFade = smoothstep( 1.0, 2.2, nDist );
+                  float pulse = 0.82 + 0.24 * sin( uTime * 5.2 );
+                  float finalNavBoost = ( uKeyPickupPulse.x < 0.72 && uKeyPickupPulse.y > 0.5 )
+                    ? pow( max( 1.0 - uKeyPickupPulse.x / 0.72, 0.0 ), 2.0 )
+                    : 0.0;
+                  totalEmissiveRadiance += vec3( 0.08, 1.0, 0.56 ) * ( arc * max( tickRadial, tip * 0.95 ) * distFade * pulse * 1.12 * ( 1.0 + 1.4 * finalNavBoost ) * uBallActive );
+                }
+              }
+            }
+
+            if ( uKeyPickupPulse.x < 0.72 ) {
+              float kpNorm = clamp( uKeyPickupPulse.x / 0.72, 0.0, 1.0 );
+              float kpInv = 1.0 - kpNorm;
+              float kpFade = kpInv * kpInv;
+              float kpEase = 1.0 - kpInv * kpInv;
+              float isFinalKey = step( 0.5, uKeyPickupPulse.y );
+              float kpSpan = mix( 1.55, 2.15, isFinalKey );
+              float kpR = 0.32 + kpEase * kpSpan;
+              float kpDelta = abs( floorBallDist - kpR );
+              float kpBand = 1.0 - smoothstep( 0.02, 0.22, kpDelta );
+              float kpCore = 1.0 - smoothstep( 0.0, 0.065, kpDelta );
+              float kpHalo = smoothstep( 0.24, 0.36, floorBallDist ) * ( 1.0 - smoothstep( 0.42, 0.72, floorBallDist ) );
+              vec3 kpBaseCol = mix( vec3( 1.0, 0.78, 0.16 ), vec3( 0.08, 1.0, 0.60 ), isFinalKey );
+              vec3 kpHotCol = mix( vec3( 1.0, 0.96, 0.74 ), vec3( 0.78, 1.0, 0.92 ), isFinalKey );
+              float kpEnergy = ( kpBand * ( 0.26 + 0.68 * floorGrout ) + kpCore * ( 0.45 + 0.85 * floorGrout ) + kpHalo * 0.78 ) * kpFade;
+              totalEmissiveRadiance += mix( kpBaseCol, kpHotCol, clamp( kpCore * 0.7 + kpHalo * 0.4, 0.0, 1.0 ) ) * kpEnergy;
             }
 
             if ( uBlackHoleRadius > 0.001 ) {
@@ -737,7 +1006,7 @@ function patchSlotMaterial<
                 ? ( 0.14 + 0.85 * wallBevelMask + 1.35 * wallRimFilament )
                 : ( 0.25 + 0.85 * smoothstep( 0.42, 0.54, vLocalPos.y ) + 0.70 * wallPlinthGap );
               float wallImpEnergy = ( ringBand * 0.42 + ringCore * 0.90 + pointFlash * 0.85 ) * impFade * wallSurfaceWeight;
-              vec3 impCol = mix( vec3( 0.16, 0.82, 1.0 ), vec3( 0.88, 0.98, 1.0 ), clamp( ringCore + pointFlash, 0.0, 1.0 ) * 0.72 );
+              vec3 impCol = mix( uImpactColor, mix( uImpactColor, vec3( 1.0 ), 0.78 ), clamp( ringCore + pointFlash, 0.0, 1.0 ) * 0.72 );
               totalEmissiveRadiance += impCol * wallImpEnergy;
             }
 
@@ -910,11 +1179,76 @@ function patchSlotMaterial<
           diffuseColor.a *= shapeAlpha;
         }`,
       );
+    } else if (kind === 'portalShield') {
+      frag = frag.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          float r = length( vLocalPos.xz );
+          float unlockFade = clamp( uPortalLockInfo.z, 0.0, 1.0 );
+          float collected = uPortalLockInfo.x;
+          float total = max( 1.0, uPortalLockInfo.y );
+          float angle = atan( vLocalPos.z, vLocalPos.x );
+          float normAngle = fract( angle / 6.2831853 + 1.0 + 0.25 );
+          float expandR = r / ( 1.0 + unlockFade * 0.55 );
+
+          // Translucent holographic hex-like lattice sealing the mouth
+          float gridA = abs( sin( ( vLocalPos.x * 16.0 + vLocalPos.z * 9.2 ) + uTime * 1.2 ) );
+          float gridB = abs( sin( ( vLocalPos.x * 16.0 - vLocalPos.z * 9.2 ) - uTime * 1.1 ) );
+          float gridC = abs( sin( vLocalPos.z * 18.4 + uTime * 0.8 ) );
+          float lattice = 1.0 - smoothstep( 0.0, 0.22, min( min( gridA, gridB ), gridC ) );
+          float scan = 0.72 + 0.28 * sin( expandR * 28.0 - uTime * 5.0 );
+          float barrierMask = 1.0 - smoothstep( 0.35, 0.415, expandR );
+
+          // Segmented lock ring around the portal rim
+          float segIdx = floor( normAngle * total );
+          float segLocal = fract( normAngle * total );
+          float segGap = smoothstep( 0.06, 0.12, segLocal ) * ( 1.0 - smoothstep( 0.88, 0.94, segLocal ) );
+          float ringMask = smoothstep( 0.352, 0.368, expandR ) * ( 1.0 - smoothstep( 0.412, 0.430, expandR ) ) * segGap;
+          float isLit = step( segIdx + 0.5, collected );
+          vec3 segCol = mix( vec3( 1.0, 0.35, 0.12 ), vec3( 0.0, 1.0, 0.54 ), isLit );
+          vec3 barrierCol = mix( vec3( 1.0, 0.42, 0.16 ), vec3( 0.10, 1.0, 0.62 ), clamp( collected / total, 0.0, 1.0 ) );
+
+          float fadeOut = 1.0 - smoothstep( 0.0, 1.0, unlockFade );
+
+          // Central SDF padlock (shackle + rounded body + dark keyhole cutout)
+          float iconScale = 1.0 + unlockFade * 0.35;
+          vec2 sp = vec2( vLocalPos.x, -vLocalPos.z ) / iconScale;
+          float shackleLift = 0.05 * smoothstep( 0.0, 0.45, unlockFade );
+          float archCenterY = 0.055 + shackleLift;
+          float legBottomY = 0.005 + shackleLift;
+          float archDist = sp.y >= archCenterY
+            ? abs( length( sp - vec2( 0.0, archCenterY ) ) - 0.070 )
+            : length( vec2( abs( sp.x ) - 0.070, sp.y - clamp( sp.y, legBottomY, archCenterY ) ) );
+          float shackleMask = 1.0 - smoothstep( 0.013, 0.021, archDist );
+
+          vec2 bodyQ = abs( sp - vec2( 0.0, -0.068 ) ) - vec2( 0.105 - 0.022, 0.082 - 0.022 );
+          float bodyDist = length( max( bodyQ, vec2( 0.0 ) ) ) + min( max( bodyQ.x, bodyQ.y ), 0.0 ) - 0.022;
+          float bodyMask = 1.0 - smoothstep( -0.005, 0.006, bodyDist );
+
+          float khCircle = 1.0 - smoothstep( 0.021, 0.027, length( sp - vec2( 0.0, -0.052 ) ) );
+          float khSlotDist = length( vec2( sp.x, sp.y - clamp( sp.y, -0.108, -0.052 ) ) ) - 0.011;
+          float khSlot = 1.0 - smoothstep( -0.003, 0.004, khSlotDist );
+          float keyholeMask = max( khCircle, khSlot );
+          float padlockMask = max( shackleMask, bodyMask * ( 1.0 - keyholeMask ) );
+          float keyholeDark = bodyMask * keyholeMask;
+          vec3 lockCol = mix( vec3( 1.0, 0.62, 0.14 ) * 1.9, vec3( 0.42, 1.0, 0.74 ) * 2.6, smoothstep( 0.0, 0.4, unlockFade ) );
+
+          float barrierAlpha = barrierMask * ( 0.18 + 0.34 * lattice ) * scan;
+          vec3 col = barrierCol * ( 0.85 + 0.95 * lattice ) * scan * barrierMask + segCol * ( 1.75 + 0.45 * isLit ) * ringMask;
+          col = mix( col, vec3( 0.04, 0.02, 0.01 ), keyholeDark * 0.92 );
+          col = mix( col, lockCol, padlockMask );
+          float alpha = clamp( max( barrierAlpha + ringMask * 0.95, max( padlockMask, keyholeDark * 0.78 ) ), 0.0, 1.0 ) * fadeOut;
+          diffuseColor.rgb = col;
+          diffuseColor.a *= alpha;
+        }`,
+      );
     } else if (kind === 'trapPit') {
       frag = frag.replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         {
+          float trapProg = vTrapState.x;
           float depth = clamp( -vLocalPos.y / 1.40, 0.0, 1.0 );
           float isBottom = step( 0.992, depth );
           float trapDist = distance( vRevealCellXZ, uBallPos );
@@ -925,7 +1259,7 @@ function patchSlotMaterial<
           vec3 base = mix( vec3( 0.032, 0.034, 0.038 ), vec3( 0.003, 0.003, 0.004 ), pow( max( depth, 0.0001 ), 0.7 ) ) * rib;
           float glowPulse = 0.28 + 0.12 * sin( uTime * 6.0 );
           float danger = ( exp( -depth * 4.0 ) * glowPulse + smoothstep( 0.30, 0.95, depth ) * ( 1.0 - isBottom ) * 0.16 ) *
-            uTrapProgress * ( 1.0 + 0.65 * trapProx + 0.55 * trapDangerProx );
+            trapProg * ( 1.0 + 0.65 * trapProx + 0.55 * trapDangerProx );
           diffuseColor.rgb = mix( base + uOpenColor * danger, vec3( 0.003, 0.002, 0.002 ), isBottom );
         }`,
       );
@@ -935,6 +1269,8 @@ function patchSlotMaterial<
           '#include <color_fragment>',
           `#include <color_fragment>
           {
+            float trapProg = vTrapState.x;
+            float trapWarn = vTrapState.y;
             float r = length( vLocalPos.xz );
             float edgeShade = 1.0 - 0.32 * smoothstep( 0.395, 0.440, r );
             float seam = 1.0 - 0.38 * exp( -pow( ( r - 0.315 ) / 0.011, 2.0 ) );
@@ -942,7 +1278,7 @@ function patchSlotMaterial<
             float across = abs( dot( vLocalPos.xz, vec2( -vSlideDir.y, vSlideDir.x ) ) );
             float chev = smoothstep( 0.018, 0.004, abs( ( along - 0.19 ) + across * 0.7 ) ) * step( across, 0.095 );
             float led = smoothstep( 0.105, 0.116, r ) * ( 1.0 - smoothstep( 0.136, 0.148, r ) );
-            vec3 ledCol = mix( mix( uClosedColor, uWarnColor, uTrapWarning ), uOpenColor, uTrapProgress );
+            vec3 ledCol = mix( mix( uClosedColor, uWarnColor, trapWarn ), uOpenColor, trapProg );
             diffuseColor.rgb *= edgeShade * seam * ( 1.0 - 0.40 * chev );
             diffuseColor.rgb = mix( diffuseColor.rgb, ledCol, led * 0.7 );
           }`,
@@ -951,13 +1287,15 @@ function patchSlotMaterial<
           '#include <emissivemap_fragment>',
           `#include <emissivemap_fragment>
           {
+            float trapProg = vTrapState.x;
+            float trapWarn = vTrapState.y;
             float trapDist = distance( vRevealCellXZ, uBallPos );
             float trapProx = ( 1.0 - smoothstep( 0.40, 2.60, trapDist ) ) * uBallActive;
             float hatchR = length( vLocalPos.xz );
             float hatchLed = smoothstep( 0.105, 0.116, hatchR ) * ( 1.0 - smoothstep( 0.136, 0.148, hatchR ) );
-            vec3 hatchLedCol = mix( mix( uClosedColor, uWarnColor, uTrapWarning ), uOpenColor, uTrapProgress );
+            vec3 hatchLedCol = mix( mix( uClosedColor, uWarnColor, trapWarn ), uOpenColor, trapProg );
             float hatchPulse = 0.94 + 0.06 * sin( uTime * 5.0 );
-            totalEmissiveRadiance += hatchLedCol * ( hatchLed * ( 1.15 + 0.75 * trapProx ) * hatchPulse * ( 1.0 - uTrapProgress ) );
+            totalEmissiveRadiance += hatchLedCol * ( hatchLed * ( 1.15 + 0.75 * trapProx ) * hatchPulse * ( 1.0 - trapProg ) );
           }`,
         );
     } else if (kind === 'trapRing') {
@@ -965,6 +1303,9 @@ function patchSlotMaterial<
         '#include <color_fragment>',
         `#include <color_fragment>
         {
+          float trapProg = vTrapState.x;
+          float trapWarn = vTrapState.y;
+          float trapAngle = vTrapState.w;
           float r = length( vLocalPos.xz );
           vec2 toBallVec = uBallPos - vRevealCellXZ;
           float toBallDist = length( toBallVec );
@@ -974,23 +1315,284 @@ function patchSlotMaterial<
           vec2 toBallDir = toBallDist > 0.0001 ? toBallVec / toBallDist : vec2( 1.0, 0.0 );
           float faceBall = smoothstep( 0.15, 0.98, dot( localDir, toBallDir ) ) * smoothstep( 0.18, 0.55, toBallDist );
 
-          float angle = atan( vLocalPos.z, vLocalPos.x ) + uTrapAngle;
+          float angle = atan( vLocalPos.z, vLocalPos.x ) + trapAngle;
           float seg = fract( angle * ( 8.0 / 6.2831853 ) );
           float segMask = smoothstep( 0.04, 0.10, seg ) * ( 1.0 - smoothstep( 0.84, 0.90, seg ) );
-          float innerR = mix( 0.450, 0.436, uTrapProgress );
-          float outerR = mix( 0.478, 0.492, uTrapProgress );
+          float innerR = mix( 0.450, 0.436, trapProg );
+          float outerR = mix( 0.478, 0.492, trapProg );
           float radialMask = smoothstep( innerR - 0.007, innerR + 0.004, r ) * ( 1.0 - smoothstep( outerR - 0.004, outerR + 0.008, r ) );
-          vec3 stateCol = mix( mix( uClosedColor, uWarnColor, uTrapWarning ), uOpenColor, uTrapProgress );
-          float warnFlash = 1.0 + uTrapWarning * ( 1.0 - uTrapProgress ) * ( 0.35 * sin( uTime * 18.0 ) );
-          float dangerWeight = max( uTrapWarning, uTrapProgress );
+          vec3 stateCol = mix( mix( uClosedColor, uWarnColor, trapWarn ), uOpenColor, trapProg );
+          float warnFlash = 1.0 + trapWarn * ( 1.0 - trapProg ) * ( 0.35 * sin( uTime * 18.0 ) );
+          float dangerWeight = max( trapWarn, trapProg );
           float tensionFlicker = 1.0 + 0.16 * trapDangerProx * dangerWeight * sin( uTime * 16.0 );
-          float boost = mix( 1.45, 2.05, max( uTrapWarning * 0.65, uTrapProgress ) ) * warnFlash *
+          float boost = mix( 1.45, 2.05, max( trapWarn * 0.65, trapProg ) ) * warnFlash *
             ( 1.0 + 0.35 * trapProx + 0.40 * trapDangerProx * dangerWeight + faceBall * trapProx * 0.55 ) *
             tensionFlicker;
           diffuseColor.rgb = stateCol * boost;
           diffuseColor.a *= segMask * radialMask;
         }`,
       );
+    } else if (kind === 'relayPad') {
+      frag = frag.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          float t = clamp( vRelayState, 0.0, 1.0 );
+          float r = length( vLocalPos.xz );
+          float angle = atan( vLocalPos.z, vLocalPos.x );
+          float distBall = distance( vRevealCellXZ, uBallPos );
+          float prox = ( 1.0 - smoothstep( 0.35, 2.6, distBall ) ) * uBallActive;
+
+          float outerRing = smoothstep( 0.36, 0.376, r ) * ( 1.0 - smoothstep( 0.415, 0.432, r ) );
+          float innerRing = smoothstep( 0.18, 0.194, r ) * ( 1.0 - smoothstep( 0.222, 0.238, r ) );
+          float arc = smoothstep( 0.42, 0.92, sin( angle * 2.0 - uTime * mix( 2.8, 0.9, t ) ) );
+          float inwardPhase = fract( uTime * 0.85 - r * 1.9 );
+          float inwardWave = ( 1.0 - smoothstep( 0.0, 0.24, abs( inwardPhase - 0.5 ) ) ) *
+            smoothstep( 0.04, 0.18, r ) * ( 1.0 - smoothstep( 0.34, 0.43, r ) ) * ( 1.0 - smoothstep( 0.0, 0.25, t ) );
+          float coreDisk = ( 1.0 - smoothstep( 0.0, 0.22, r ) ) * mix( 0.42, 0.20, t );
+
+          vec2 absXZ = abs( vLocalPos.xz );
+          float corner = smoothstep( 0.30, 0.33, max( absXZ.x, absXZ.y ) ) *
+            ( 1.0 - smoothstep( 0.43, 0.46, max( absXZ.x, absXZ.y ) ) ) *
+            smoothstep( 0.24, 0.30, min( absXZ.x, absXZ.y ) );
+
+          float doneTint = smoothstep( 0.28, 0.55, t );
+          vec3 idleCol = vec3( 1.0, 0.74, 0.18 );
+          vec3 doneCol = vec3( 0.08, 0.96, 0.58 );
+          vec3 col = mix( idleCol, doneCol, doneTint );
+          float pulse = mix( 0.88 + 0.22 * sin( uTime * 4.4 ), 0.74, doneTint );
+          float padShape = clamp( outerRing * ( 0.45 + 0.55 * arc ) + innerRing * ( 0.9 * ( 1.0 - doneTint ) + 0.35 * doneTint ) + corner * 0.78 + coreDisk + inwardWave * 0.45, 0.0, 1.0 );
+          vec3 outCol = col * ( mix( 1.45 + prox * 0.85, 0.95, doneTint ) * pulse );
+          float outAlpha = padShape;
+
+          // Double expanding HDR shockwave rings + central flash during pickup
+          if ( t > 0.001 && t < 0.75 ) {
+            float b1 = clamp( t / 0.55, 0.0, 1.0 );
+            float inv1 = 1.0 - b1;
+            float r1 = 0.06 + ( 1.0 - inv1 * inv1 ) * 0.41;
+            float ring1 = ( 1.0 - smoothstep( 0.0, 0.065, abs( r - r1 ) ) ) * inv1 * inv1;
+
+            float b2 = clamp( ( t - 0.12 ) / 0.55, 0.0, 1.0 );
+            float inv2 = 1.0 - b2;
+            float r2 = 0.02 + ( 1.0 - inv2 * inv2 ) * 0.42;
+            float ring2 = step( 0.12, t ) * ( 1.0 - smoothstep( 0.0, 0.055, abs( r - r2 ) ) ) * inv2 * inv2;
+
+            float flashEnv = 1.0 - smoothstep( 0.0, 0.32, t );
+            float centerFlash = ( 1.0 - smoothstep( 0.0, 0.28, r ) ) * flashEnv * flashEnv;
+
+            vec3 burstCol = mix( vec3( 1.0, 0.92, 0.52 ), vec3( 2.8, 2.5, 1.4 ), 0.6 );
+            float burstEnergy = ring1 * 1.15 + ring2 * 0.95 + centerFlash * 1.4;
+            outCol += burstCol * burstEnergy;
+            outAlpha = clamp( outAlpha + burstEnergy * 0.85, 0.0, 1.0 );
+          }
+
+          // Animated SDF checkmark drawn sequentially once key is claimed
+          if ( t > 0.28 ) {
+            float checkProg = smoothstep( 0.28, 0.74, t );
+            vec2 sp = vec2( vLocalPos.x, -vLocalPos.z );
+            vec2 cA = vec2( -0.15, 0.01 );
+            vec2 cB = vec2( -0.03, -0.11 );
+            vec2 cC = vec2( 0.17, 0.13 );
+
+            float seg1T = clamp( checkProg / 0.42, 0.0, 1.0 );
+            vec2 ab = ( cB - cA ) * seg1T;
+            float abLenSq = dot( ab, ab );
+            float h1 = abLenSq > 0.00001 ? clamp( dot( sp - cA, ab ) / abLenSq, 0.0, 1.0 ) : 0.0;
+            float dCheck = seg1T > 0.001 ? length( sp - ( cA + ab * h1 ) ) : 10.0;
+
+            float seg2T = clamp( ( checkProg - 0.42 ) / 0.58, 0.0, 1.0 );
+            if ( seg2T > 0.001 ) {
+              vec2 bc = ( cC - cB ) * seg2T;
+              float bcLenSq = dot( bc, bc );
+              float h2 = bcLenSq > 0.00001 ? clamp( dot( sp - cB, bc ) / bcLenSq, 0.0, 1.0 ) : 0.0;
+              dCheck = min( dCheck, length( sp - ( cB + bc * h2 ) ) );
+            }
+
+            float checkMask = 1.0 - smoothstep( 0.016, 0.032, dCheck );
+            vec3 checkCol = mix( vec3( 0.12, 1.0, 0.62 ), vec3( 0.82, 1.0, 0.92 ), 0.38 ) * ( 1.45 + 0.55 * ( 1.0 - smoothstep( 0.65, 1.0, t ) ) );
+            outCol = mix( outCol, checkCol, checkMask );
+            outAlpha = max( outAlpha, checkMask );
+          }
+
+          diffuseColor.rgb = outCol;
+          diffuseColor.a *= outAlpha;
+        }`,
+      );
+    } else if (kind === 'relayKey') {
+      frag = frag
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          {
+            float topMix = smoothstep( -0.02, 0.04, vLocalPos.y );
+            diffuseColor.rgb = mix( vec3( 1.0, 0.76, 0.16 ), vec3( 1.0, 0.94, 0.58 ), topMix );
+          }`,
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          {
+            float t = clamp( vRelayState, 0.0, 1.0 );
+            float glint = smoothstep( 0.82, 0.99, sin( ( vLocalPos.x - vLocalPos.z ) * 11.0 - uTime * 3.2 ) ) * 0.85;
+            float idlePulse = 0.90 + 0.16 * sin( uTime * 4.4 + vRevealCellXZ.x + vRevealCellXZ.y );
+            float flareArg = ( t - 0.16 ) / 0.16;
+            float pickupFlare = step( 0.001, t ) * exp( -( flareArg * flareArg ) ) * 2.8;
+            float holdCore = step( 0.001, t ) * ( 1.0 - smoothstep( 0.58, 0.96, t ) ) * 1.15;
+            vec3 idleGlow = vec3( 1.0, 0.72, 0.10 ) * ( 0.72 * idlePulse + glint );
+            vec3 flareCol = vec3( 2.8, 2.4, 1.2 ) * ( pickupFlare + holdCore );
+            totalEmissiveRadiance += idleGlow + flareCol;
+          }`,
+        );
+    } else if (kind === 'relayOrb') {
+      frag = frag.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          float prog = clamp( vOrbState.x, 0.0, 1.0 );
+          float isFinal = step( 0.5, vOrbState.z );
+          float env = smoothstep( 0.0, 0.08, prog ) * ( 1.0 - smoothstep( 0.84, 1.0, prog ) ) * step( 0.5, vOrbState.w );
+
+          float headX = 0.85;
+          vec2 hRel = vec2( vLocalPos.x - headX, vLocalPos.z );
+          float rHead = length( hRel );
+          float headCore = 1.0 - smoothstep( 0.0, 0.17, rHead );
+          float headHalo = 1.0 - smoothstep( 0.0, 0.44, rHead );
+          float crossFlare = ( 1.0 - smoothstep( 0.0, 0.045, abs( hRel.y ) ) ) * ( 1.0 - smoothstep( 0.0, 0.42, abs( hRel.x ) ) ) +
+            ( 1.0 - smoothstep( 0.0, 0.045, abs( hRel.x ) ) ) * ( 1.0 - smoothstep( 0.0, 0.42, abs( hRel.y ) ) );
+
+          float tailAlpha = 0.0;
+          if ( vLocalPos.x <= headX ) {
+            float u = clamp( ( headX - vLocalPos.x ) / 2.05, 0.0, 1.0 );
+            float w = mix( 0.24, 0.02, u > 0.0001 ? pow( u, 0.85 ) : 0.0 );
+            float across = 1.0 - smoothstep( 0.0, w, abs( vLocalPos.z ) );
+            float shimmer = 0.8 + 0.2 * sin( u * 20.0 - uTime * 24.0 );
+            float along = ( 1.0 - u > 0.0001 ? pow( 1.0 - u, 1.9 ) : 0.0 ) * smoothstep( 0.0, 0.06, u + 0.02 );
+            tailAlpha = across * across * along * shimmer;
+          }
+
+          vec3 baseCol = mix( vec3( 1.0, 0.78, 0.16 ), vec3( 0.10, 1.0, 0.60 ), isFinal );
+          vec3 hotCol = mix( vec3( 3.4, 2.9, 1.5 ), vec3( 2.2, 3.6, 2.8 ), isFinal );
+          float energy = ( headCore * 1.45 + headHalo * 0.72 + crossFlare * 0.42 + tailAlpha * 1.15 ) * env;
+          vec3 col = mix( baseCol, hotCol, clamp( headCore * 0.85 + tailAlpha * 0.35, 0.0, 1.0 ) );
+          diffuseColor.rgb = col * energy;
+          diffuseColor.a *= clamp( energy, 0.0, 1.0 );
+        }`,
+      );
+    } else if (kind === 'fragilePit') {
+      frag = frag.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          float depth = clamp( -vLocalPos.y / 1.35, 0.0, 1.0 );
+          float isBottom = step( 0.992, depth );
+          float rib = 0.86 + 0.14 * sin( depth * 38.0 );
+          vec3 base = mix( vec3( 0.036, 0.032, 0.028 ), vec3( 0.003, 0.002, 0.002 ), pow( max( depth, 0.0001 ), 0.68 ) ) * rib;
+          float rimAmber = exp( -depth * 14.0 ) * ( 0.55 + 0.12 * sin( uTime * 4.0 ) );
+          diffuseColor.rgb = mix( base + vec3( 1.0, 0.45, 0.08 ) * rimAmber, vec3( 0.003, 0.002, 0.002 ), isBottom );
+        }`,
+      );
+    } else if (kind === 'fragilePlate') {
+      frag = frag
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          {
+            float fCrack = clamp( vFragileState.x, 0.0, 1.0 );
+            float fFall = clamp( vFragileState.y, 0.0, 1.0 );
+            vec2 p = vLocalPos.xz;
+            float edgeDist = 0.475 - max( abs( p.x ), abs( p.y ) );
+            float rimShade = mix( 0.68, 1.0, smoothstep( 0.0, 0.045, edgeDist ) );
+
+            float diagA = abs( p.x - p.y + sin( p.y * 12.0 ) * 0.04 );
+            float diagB = abs( p.x + p.y - cos( p.x * 11.0 ) * 0.04 );
+            float crossH = abs( p.y - sin( p.x * 9.0 ) * 0.035 );
+            float crackLine = 1.0 - smoothstep( 0.008, mix( 0.022, 0.046, fCrack ), min( min( diagA, diagB ), crossH ) );
+            float borderLine = 1.0 - smoothstep( 0.008, 0.026, edgeDist );
+
+            vec3 plateTint = mix( vec3( 0.84, 0.80, 0.74 ), vec3( 0.48, 0.30, 0.18 ), fCrack * 0.65 );
+            diffuseColor.rgb *= plateTint * rimShade;
+            diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 1.0, 0.56, 0.12 ), clamp( crackLine * ( 0.45 + 0.55 * fCrack ) + borderLine * 0.35, 0.0, 1.0 ) );
+            diffuseColor.a *= 1.0 - smoothstep( 0.65, 0.98, fFall );
+          }`,
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          {
+            float fCrack = clamp( vFragileState.x, 0.0, 1.0 );
+            vec2 p = vLocalPos.xz;
+            float edgeDist = 0.475 - max( abs( p.x ), abs( p.y ) );
+            float diagA = abs( p.x - p.y + sin( p.y * 12.0 ) * 0.04 );
+            float diagB = abs( p.x + p.y - cos( p.x * 11.0 ) * 0.04 );
+            float crossH = abs( p.y - sin( p.x * 9.0 ) * 0.035 );
+            float crackLine = 1.0 - smoothstep( 0.008, mix( 0.022, 0.046, fCrack ), min( min( diagA, diagB ), crossH ) );
+            float borderLine = 1.0 - smoothstep( 0.006, 0.026, edgeDist );
+            float strobe = 1.0 + fCrack * 0.45 * sin( uTime * 34.0 );
+            vec3 glowCol = mix( vec3( 1.0, 0.50, 0.06 ), vec3( 1.85, 0.88, 0.22 ), fCrack );
+            float glowStrength = ( crackLine * ( 0.22 + 1.45 * fCrack ) + borderLine * ( 0.14 + 0.65 * fCrack ) ) * strobe;
+            totalEmissiveRadiance += glowCol * glowStrength;
+          }`,
+        );
+    } else if (kind === 'boostPad') {
+      frag = frag.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          vec2 dir = normalize( length( vBoostDir ) > 0.001 ? vBoostDir : vec2( 1.0, 0.0 ) );
+          vec2 perp = vec2( -dir.y, dir.x );
+          float along = dot( vLocalPos.xz, dir );
+          float across = dot( vLocalPos.xz, perp );
+          float absAcross = abs( across );
+
+          float rail = smoothstep( 0.34, 0.36, absAcross ) * ( 1.0 - smoothstep( 0.40, 0.42, absAcross ) ) *
+            ( 1.0 - smoothstep( 0.40, 0.45, abs( along ) ) );
+          float phase = fract( ( along - uTime * 2.4 ) * 3.0 + 10.0 );
+          float chevDist = abs( phase - 0.5 + absAcross * 0.88 );
+          float chev = ( 1.0 - smoothstep( 0.06, 0.18, chevDist ) ) * ( 1.0 - smoothstep( 0.28, 0.33, absAcross ) ) *
+            ( 1.0 - smoothstep( 0.39, 0.45, abs( along ) ) );
+
+          float distBall = distance( vRevealCellXZ, uBallPos );
+          float prox = ( 1.0 - smoothstep( 0.30, 2.0, distBall ) ) * uBallActive;
+          float boost = 1.45 + 0.95 * prox;
+          vec3 col = mix( vec3( 0.08, 0.85, 1.0 ), vec3( 0.72, 1.0, 1.0 ), chev * 0.65 );
+          float alpha = clamp( chev * 0.95 + rail * 0.82, 0.0, 1.0 );
+          diffuseColor.rgb = col * boost;
+          diffuseColor.a *= alpha;
+        }`,
+      );
+    } else if (kind === 'bumper') {
+      frag = frag
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          {
+            float hit = clamp( vBumperHit, 0.0, 1.0 );
+            float r = length( vLocalPos.xz );
+            float band = smoothstep( 0.15, 0.19, vLocalPos.y ) * ( 1.0 - smoothstep( 0.36, 0.40, vLocalPos.y ) );
+            float capRing = smoothstep( 0.10, 0.12, r ) * ( 1.0 - smoothstep( 0.16, 0.19, r ) ) * step( 0.45, vLocalPos.y );
+            float accent = clamp( band + capRing * 0.9, 0.0, 1.0 );
+            vec3 bodyCol = vec3( 0.22, 0.24, 0.30 ) * ( 0.82 + 0.32 * smoothstep( 0.0, 0.46, vLocalPos.y ) );
+            vec3 neonCol = mix( vec3( 1.0, 0.22, 0.80 ), vec3( 1.0, 0.90, 0.98 ), hit * 0.75 );
+            diffuseColor.rgb = mix( bodyCol, neonCol, accent * 0.85 );
+          }`,
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          {
+            float hit = clamp( vBumperHit, 0.0, 1.0 );
+            float r = length( vLocalPos.xz );
+            float distBall = distance( vRevealCellXZ, uBallPos );
+            float prox = ( 1.0 - smoothstep( 0.35, 2.2, distBall ) ) * uBallActive;
+            float band = smoothstep( 0.15, 0.19, vLocalPos.y ) * ( 1.0 - smoothstep( 0.36, 0.40, vLocalPos.y ) );
+            float capRing = smoothstep( 0.10, 0.12, r ) * ( 1.0 - smoothstep( 0.16, 0.19, r ) ) * step( 0.45, vLocalPos.y );
+            float accent = clamp( band + capRing * 0.9, 0.0, 1.0 );
+            float pulse = 0.88 + 0.14 * sin( uTime * 4.8 + vRevealCellXZ.x * 1.7 );
+            vec3 neonCol = mix( vec3( 1.0, 0.22, 0.80 ), vec3( 1.0, 0.92, 1.0 ), hit * 0.72 );
+            float energy = ( 0.95 * pulse + prox * 0.65 + hit * 2.8 ) * accent;
+            totalEmissiveRadiance += neonCol * energy;
+          }`,
+        );
     } else if (kind === 'blackHolePit') {
       frag = frag.replace(
         '#include <color_fragment>',
@@ -1107,20 +1709,30 @@ function patchSlotMaterial<
 
     const alphaExpr =
       kind === 'trapDoor'
-        ? 'diffuseColor.a *= ( 1.0 - uTrapProgress ) * uSlotOpacity * slotRevealMask;'
+        ? 'diffuseColor.a *= ( 1.0 - vTrapState.x ) * uSlotOpacity * slotRevealMask;'
         : 'diffuseColor.a *= uSlotOpacity * slotRevealMask;';
 
     const alwaysDiscard =
       kind === 'trapDoor' ||
       kind === 'portalRing' ||
+      kind === 'portalShield' ||
       kind === 'trapRing' ||
+      kind === 'relayPad' ||
+      kind === 'relayOrb' ||
+      kind === 'fragilePlate' ||
+      kind === 'boostPad' ||
       kind === 'blackHoleRing';
     const blackHoleCutoutGuard =
-      kind === 'floor' || kind === 'bevel'
+      kind === 'floor' ||
+      kind === 'bevel' ||
+      kind === 'relayPad' ||
+      kind === 'fragilePlate' ||
+      kind === 'boostPad'
         ? 'if ( uBlackHoleRadius > 0.001 && distance( vRevealCellXZ + vLocalPos.xz, uBlackHolePos ) < uBlackHoleRadius ) discard;'
         : kind === 'trapDoor'
-          ? 'if ( uBlackHoleRadius > 0.001 && distance( vRevealCellXZ + vLocalPos.xz + vSlideDir * uTrapProgress * 0.9, uBlackHolePos ) < uBlackHoleRadius ) discard;'
+          ? 'if ( uBlackHoleRadius > 0.001 && distance( vRevealCellXZ + vLocalPos.xz + vSlideDir * vTrapState.x * 0.9, uBlackHolePos ) < uBlackHoleRadius ) discard;'
           : '';
+    const extraDiscard = kind === 'relayKey' ? 'if ( vRelayState > 0.98 ) discard;' : '';
     const discardGuard = alwaysDiscard
       ? 'if ( diffuseColor.a < 0.004 ) discard;'
       : 'if ( ( uRevealEnabled > 0.5 || uSlotOpacity < 0.999 ) && diffuseColor.a < 0.004 ) discard;';
@@ -1129,6 +1741,7 @@ function patchSlotMaterial<
       '#include <opaque_fragment>',
       `{
         ${blackHoleCutoutGuard}
+        ${extraDiscard}
         float slotRevealMask = 1.0;
         if ( uRevealEnabled > 0.5 ) {
           float revealDist = distance( vRevealCellXZ, uRevealCenter );
@@ -1178,6 +1791,74 @@ function createWallDepthMaterial(uniforms: SlotRevealUniforms): THREE.MeshDepthM
       .replace(
         '#include <clipping_planes_fragment>',
         `#include <clipping_planes_fragment>
+        if ( uRevealEnabled > 0.5 ) {
+          float revealDist = distance( vRevealCellXZ, uRevealCenter );
+          float revealCutoff = max( 0.0, uRevealRadius - uRevealSoftness * 0.35 );
+          if ( revealDist > revealCutoff ) discard;
+        }`,
+      );
+  };
+  return depthMat;
+}
+
+function createRelayKeyDepthMaterial(uniforms: SlotRevealUniforms): THREE.MeshDepthMaterial {
+  const depthMat = new THREE.MeshDepthMaterial();
+  depthMat.customProgramCacheKey = () => 'maze-slot-relay-key-depth';
+  depthMat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aRelayState;
+        uniform float uTime;
+        uniform vec2 uBallPos;
+        uniform float uBallActive;
+        varying float vRelayState;
+        varying vec2 vRevealCellXZ;
+        ${RELAY_KEY_MOTION_GLSL}`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vRelayState = aRelayState;
+        {
+          vec2 rkCellXZ = vec2( 0.0 );
+          #ifdef USE_INSTANCING
+            rkCellXZ = ( instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xz;
+          #endif
+          float rkScale, rkAngleY, rkTiltX, rkTiltZ, rkLiftY;
+          relayKeyEvalMotion( aRelayState, rkCellXZ, uTime, uBallPos, uBallActive, rkScale, rkAngleY, rkTiltX, rkTiltZ, rkLiftY );
+          transformed = relayKeyRotateVec( transformed, rkAngleY, rkTiltX, rkTiltZ ) * rkScale;
+          transformed.y += rkLiftY;
+        }`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        #ifdef USE_INSTANCING
+          vRevealCellXZ = ( instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xz;
+        #else
+          vRevealCellXZ = vec2( 0.0 );
+        #endif`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uRevealEnabled;
+        uniform vec2 uRevealCenter;
+        uniform float uRevealRadius;
+        uniform float uRevealSoftness;
+        varying float vRelayState;
+        varying vec2 vRevealCellXZ;`,
+      )
+      .replace(
+        '#include <clipping_planes_fragment>',
+        `#include <clipping_planes_fragment>
+        if ( vRelayState > 0.98 ) discard;
         if ( uRevealEnabled > 0.5 ) {
           float revealDist = distance( vRevealCellXZ, uRevealCenter );
           float revealCutoff = max( 0.0, uRevealRadius - uRevealSoftness * 0.35 );
@@ -1259,6 +1940,17 @@ export function createSlotMaterials(uniforms: SlotRevealUniforms): SlotMaterials
     { cacheKey: 'maze-slot-basic-portal-ring', kind: 'portalRing' },
   );
 
+  const portalShieldMat = patchSlotMaterial(
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      toneMapped: false,
+      transparent: true,
+      depthWrite: false,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-basic-portal-shield', kind: 'portalShield' },
+  );
+
   const trapRingMat = patchSlotMaterial(
     new THREE.MeshBasicMaterial({
       color: '#ffffff',
@@ -1268,6 +1960,79 @@ export function createSlotMaterials(uniforms: SlotRevealUniforms): SlotMaterials
     }),
     uniforms,
     { cacheKey: 'maze-slot-basic-trap-ring', kind: 'trapRing' },
+  );
+
+  const relayPadMat = patchSlotMaterial(
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      toneMapped: false,
+      transparent: true,
+      depthWrite: false,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-basic-relay-pad', kind: 'relayPad' },
+  );
+
+  const relayKeyMat = patchSlotMaterial(
+    new THREE.MeshLambertMaterial({
+      color: '#ffbe2e',
+      transparent: false,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-lambert-relay-key', kind: 'relayKey' },
+  );
+
+  const relayKeyDepthMat = createRelayKeyDepthMaterial(uniforms);
+
+  const relayOrbMat = patchSlotMaterial(
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      toneMapped: false,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-basic-relay-orb', kind: 'relayOrb' },
+  );
+
+  const fragilePitMat = patchSlotMaterial(
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      toneMapped: false,
+      transparent: false,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-basic-fragile-pit', kind: 'fragilePit' },
+  );
+
+  const fragilePlateMat = patchSlotMaterial(
+    new THREE.MeshLambertMaterial({
+      color: '#d4d8df',
+      transparent: true,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-lambert-fragile-plate', kind: 'fragilePlate' },
+  );
+
+  const boostPadMat = patchSlotMaterial(
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      toneMapped: false,
+      transparent: true,
+      depthWrite: false,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-basic-boost-pad', kind: 'boostPad' },
+  );
+
+  const bumperMat = patchSlotMaterial(
+    new THREE.MeshLambertMaterial({
+      color: '#343844',
+      transparent: false,
+    }),
+    uniforms,
+    { cacheKey: 'maze-slot-lambert-bumper', kind: 'bumper' },
   );
 
   const blackHolePitMat = patchSlotMaterial(
@@ -1322,7 +2087,16 @@ export function createSlotMaterials(uniforms: SlotRevealUniforms): SlotMaterials
     trapPitMat,
     trapDoorMat,
     portalRingMat,
+    portalShieldMat,
     trapRingMat,
+    relayPadMat,
+    relayKeyMat,
+    relayKeyDepthMat,
+    relayOrbMat,
+    fragilePitMat,
+    fragilePlateMat,
+    boostPadMat,
+    bumperMat,
     blackHolePitMat,
     blackHoleRingMat,
     labelMats,
@@ -1339,7 +2113,16 @@ export function disposeSlotMaterials(materials: SlotMaterials): void {
   materials.trapPitMat.dispose();
   materials.trapDoorMat.dispose();
   materials.portalRingMat.dispose();
+  materials.portalShieldMat.dispose();
   materials.trapRingMat.dispose();
+  materials.relayPadMat.dispose();
+  materials.relayKeyMat.dispose();
+  materials.relayKeyDepthMat.dispose();
+  materials.relayOrbMat.dispose();
+  materials.fragilePitMat.dispose();
+  materials.fragilePlateMat.dispose();
+  materials.boostPadMat.dispose();
+  materials.bumperMat.dispose();
   materials.blackHolePitMat.dispose();
   materials.blackHoleRingMat.dispose();
   for (const mat of materials.labelMats) {

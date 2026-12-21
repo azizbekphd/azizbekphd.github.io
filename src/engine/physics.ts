@@ -1,15 +1,28 @@
 import {
+  CELL_BOOST,
+  CELL_BUMPER,
+  CELL_FRAGILE,
   CELL_PORTAL,
+  CELL_RELAY,
   CELL_TRAP,
   CELL_VOID,
   CELL_WALL,
   type CompiledMaze,
+  type CompiledPortal,
 } from '../maze/compiledMaze';
 import {
   BALL_RADIUS,
   BLACK_HOLE_WALL_CLEARANCE,
+  BOOST_ACCEL,
+  BOOST_LANE_CENTER_ACCEL,
+  BOOST_MAX_SPEED,
+  BUMPER_MAX_BOUNCE_SPEED,
+  BUMPER_MIN_BOUNCE_SPEED,
+  BUMPER_RADIUS,
+  BUMPER_RESTITUTION,
   DROP_DISTANCE,
   FIXED_DT,
+  FRAGILE_HOLE_RADIUS,
   GRAVITY_LERP_IDLE_DESKTOP_60,
   GRAVITY_LERP_IDLE_MOBILE_60,
   GRAVITY_LERP_TRANSITION_60,
@@ -18,6 +31,7 @@ import {
   PORTAL_HOLE_RADIUS,
   PORTAL_TRIGGER_RADIUS,
   PORTAL_TRIGGER_Y,
+  RELAY_TRIGGER_RADIUS,
   TRANSITION_FALL_GRAVITY_Y,
   TRAP_HOLE_RADIUS,
   TRAP_TRIGGER_Y,
@@ -44,6 +58,11 @@ export interface PhysicsStepParams {
   targetGravityZ: number;
   trapProgress: number;
   trapPhysicsOpen: boolean;
+  trapProgressByIndex?: Float32Array;
+  trapOpenByIndex?: Uint8Array;
+  portalUnlocked?: boolean;
+  fragileCollapsedByIndex?: Uint8Array;
+  relayCollectedByIndex?: Uint8Array;
   transitionTargetX: number;
   transitionTargetZ: number;
   blackHoleX?: number;
@@ -72,6 +91,34 @@ const BLACK_HOLE_SUCTION_VERT = -105.0;
 const BLACK_HOLE_SWIRL_ACCEL = 18.0;
 const HANDOFF_ENTER_HEIGHT = 2.5;
 const TRAP_ANTI_ELEVATION_Y = -0.15;
+const FRAGILE_SUCTION_RADIUS = 0.65;
+
+function isPortalLocked(portal: CompiledPortal, params: PhysicsStepParams): boolean {
+  return portal.locked && params.portalUnlocked !== true;
+}
+
+function isTrapOpenAt(trapIdx: number, params: PhysicsStepParams): boolean {
+  if (params.trapOpenByIndex && trapIdx >= 0 && trapIdx < params.trapOpenByIndex.length) {
+    return params.trapOpenByIndex[trapIdx] !== 0;
+  }
+  return params.trapPhysicsOpen;
+}
+
+function getTrapProgressAt(trapIdx: number, params: PhysicsStepParams): number {
+  if (params.trapProgressByIndex && trapIdx >= 0 && trapIdx < params.trapProgressByIndex.length) {
+    return params.trapProgressByIndex[trapIdx];
+  }
+  return params.trapProgress;
+}
+
+function isFragileCollapsedAt(fragIdx: number, params: PhysicsStepParams): boolean {
+  return (
+    params.fragileCollapsedByIndex !== undefined &&
+    fragIdx >= 0 &&
+    fragIdx < params.fragileCollapsedByIndex.length &&
+    params.fragileCollapsedByIndex[fragIdx] !== 0
+  );
+}
 
 function isWallCell(maze: CompiledMaze, gx: number, gz: number): boolean {
   if (gx < 0 || gx >= maze.width || gz < 0 || gz >= maze.height) return true;
@@ -167,6 +214,12 @@ export class MazePhysics {
   lastImpactSpeed = 0;
   lastImpactX = 0;
   lastImpactZ = 0;
+  lastBumperHitIndex = -1;
+  lastBumperHitSpeed = 0;
+  lastBumperHitX = 0;
+  lastBumperHitZ = 0;
+  lastRelayActivatedIndex = -1;
+  lastFragileTouchedIndex = -1;
 
   resetAt(x: number, y: number, z: number): void {
     this.x = x;
@@ -194,6 +247,12 @@ export class MazePhysics {
     this.lastImpactSpeed = 0;
     this.lastImpactX = 0;
     this.lastImpactZ = 0;
+    this.lastBumperHitIndex = -1;
+    this.lastBumperHitSpeed = 0;
+    this.lastBumperHitX = 0;
+    this.lastBumperHitZ = 0;
+    this.lastRelayActivatedIndex = -1;
+    this.lastFragileTouchedIndex = -1;
   }
 
   /**
@@ -216,6 +275,10 @@ export class MazePhysics {
     this.prevQw = this.qw;
     this.triggered = false;
     this.lastImpactSpeed = 0;
+    this.lastBumperHitIndex = -1;
+    this.lastBumperHitSpeed = 0;
+    this.lastRelayActivatedIndex = -1;
+    this.lastFragileTouchedIndex = -1;
   }
 
   getInterpolationAlpha(): number {
@@ -265,6 +328,10 @@ export class MazePhysics {
     let landed = false;
     let substeps = 0;
     this.lastImpactSpeed = 0;
+    this.lastBumperHitIndex = -1;
+    this.lastBumperHitSpeed = 0;
+    this.lastRelayActivatedIndex = -1;
+    this.lastFragileTouchedIndex = -1;
 
     let currentPhase = params.phase;
 
@@ -330,7 +397,12 @@ export class MazePhysics {
     this.vy *= damp;
     this.vz *= damp;
 
-    // Apply portal and open-trap radial suction near floor level
+    // Apply directional boost pad acceleration when grounded
+    if (Math.abs(this.y - BALL_RADIUS) < 0.06) {
+      this.applyBoost(dt, params.maze);
+    }
+
+    // Apply portal, open-trap, and collapsed-fragile radial suction near floor level
     if (this.y > -0.6) {
       this.applySuction(dt, params);
     }
@@ -344,28 +416,68 @@ export class MazePhysics {
       this.resolveWallCollisions(params.maze);
     }
 
-    // 2. Floor + circular portal/trap rim collisions
-    this.resolveFloorAndOpenings(params.maze, params.trapPhysicsOpen);
-
-    // 3. Rolling ball orientation when grounded
-    if (Math.abs(this.y - BALL_RADIUS) < 0.03) {
-      this.integrateRollingRotation(dt);
+    // 2. Pinball bumper collisions (re-check walls if a bumper nudged the ball)
+    if (
+      params.maze.bumpers.length > 0 &&
+      this.y - BALL_RADIUS < 0.45 &&
+      this.y + BALL_RADIUS > -0.05
+    ) {
+      if (this.resolveBumperCollisions(params.maze)) {
+        this.resolveWallCollisions(params.maze);
+      }
     }
 
-    // 4. Portal & Trap triggers
+    // 3. Floor + circular portal/trap/fragile rim collisions
+    this.resolveFloorAndOpenings(params.maze, params);
+
+    // 4. Rolling ball orientation + grounded fragile touch and relay pickup
+    if (Math.abs(this.y - BALL_RADIUS) < 0.05) {
+      this.integrateRollingRotation(dt);
+      this.checkGroundedContacts(params);
+    }
+
+    // 5. Portal, trap, and collapsed fragile triggers
     if (!this.triggered) {
-      return this.checkTriggers(params.maze, params.trapPhysicsOpen);
+      return this.checkTriggers(params.maze, params);
     }
 
     return null;
   }
 
+  private applyBoost(dt: number, maze: CompiledMaze): void {
+    if (maze.boosts.length === 0) return;
+    const gx = Math.floor(this.x + maze.halfWidth);
+    const gz = Math.floor(this.z + maze.halfHeight);
+    if (gx < 0 || gx >= maze.width || gz < 0 || gz >= maze.height) return;
+    const idx = gz * maze.width + gx;
+    if (maze.cells[idx] !== CELL_BOOST) return;
+    const boostIdx = maze.boostIndexByCell[idx];
+    if (boostIdx < 0) return;
+    const boost = maze.boosts[boostIdx];
+
+    this.vx += boost.dirX * BOOST_ACCEL * dt;
+    this.vz += boost.dirZ * BOOST_ACCEL * dt;
+
+    const perpX = -boost.dirZ;
+    const perpZ = boost.dirX;
+    const perpOffset = (this.x - boost.x) * perpX + (this.z - boost.z) * perpZ;
+    this.vx -= perpX * perpOffset * BOOST_LANE_CENTER_ACCEL * dt;
+    this.vz -= perpZ * perpOffset * BOOST_LANE_CENTER_ACCEL * dt;
+
+    const hSpeed = Math.hypot(this.vx, this.vz);
+    if (hSpeed > BOOST_MAX_SPEED) {
+      const scale = BOOST_MAX_SPEED / hSpeed;
+      this.vx *= scale;
+      this.vz *= scale;
+    }
+  }
+
   private applySuction(dt: number, params: PhysicsStepParams): void {
-    const { maze, trapPhysicsOpen, trapProgress } = params;
+    const { maze } = params;
     const baseGX = Math.floor(this.x + maze.halfWidth);
     const baseGZ = Math.floor(this.z + maze.halfHeight);
     const radiusSq = SUCTION_RADIUS * SUCTION_RADIUS;
-    const applyTrapSuction = trapPhysicsOpen && trapProgress > 0.6;
+    const fragRadiusSq = FRAGILE_SUCTION_RADIUS * FRAGILE_SUCTION_RADIUS;
 
     for (let dz = -1; dz <= 1; dz++) {
       const gz = baseGZ + dz;
@@ -381,6 +493,7 @@ export class MazePhysics {
           const portalIdx = maze.portalIndexByCell[idx];
           if (portalIdx >= 0) {
             const p = maze.portals[portalIdx];
+            if (isPortalLocked(p, params)) continue;
             const toX = p.x - this.x;
             const toZ = p.z - this.z;
             const distSq = toX * toX + toZ * toZ;
@@ -392,9 +505,13 @@ export class MazePhysics {
               this.vz += (toZ / dist) * pull * dt;
             }
           }
-        } else if (applyTrapSuction && cellType === CELL_TRAP) {
+        } else if (cellType === CELL_TRAP) {
           const trapIdx = maze.trapIndexByCell[idx];
-          if (trapIdx >= 0) {
+          if (
+            trapIdx >= 0 &&
+            isTrapOpenAt(trapIdx, params) &&
+            getTrapProgressAt(trapIdx, params) > 0.6
+          ) {
             const t = maze.traps[trapIdx];
             const toX = t.x - this.x;
             const toZ = t.z - this.z;
@@ -407,6 +524,134 @@ export class MazePhysics {
               this.vz += (toZ / dist) * pull * dt;
             }
           }
+        } else if (cellType === CELL_FRAGILE) {
+          const fragIdx = maze.fragileIndexByCell[idx];
+          if (fragIdx >= 0 && isFragileCollapsedAt(fragIdx, params)) {
+            const f = maze.fragiles[fragIdx];
+            const toX = f.x - this.x;
+            const toZ = f.z - this.z;
+            const distSq = toX * toX + toZ * toZ;
+            if (distSq < fragRadiusSq && distSq > 1e-10) {
+              const dist = Math.sqrt(distSq);
+              const pull = TRAP_SUCTION_HORIZ * (1 - dist / FRAGILE_SUCTION_RADIUS);
+              this.vx += (toX / dist) * pull * dt;
+              this.vy += TRAP_SUCTION_VERT * dt;
+              this.vz += (toZ / dist) * pull * dt;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private resolveBumperCollisions(maze: CompiledMaze): boolean {
+    const baseGX = Math.floor(this.x + maze.halfWidth);
+    const baseGZ = Math.floor(this.z + maze.halfHeight);
+    const minDist = BUMPER_RADIUS + BALL_RADIUS;
+    const minDistSq = minDist * minDist;
+    let bumped = false;
+
+    for (let dz = -1; dz <= 1; dz++) {
+      const gz = baseGZ + dz;
+      if (gz < 0 || gz >= maze.height) continue;
+      const rowOffset = gz * maze.width;
+      for (let dx = -1; dx <= 1; dx++) {
+        const gx = baseGX + dx;
+        if (gx < 0 || gx >= maze.width) continue;
+        const idx = rowOffset + gx;
+        if (maze.cells[idx] !== CELL_BUMPER) continue;
+        const bumperIdx = maze.bumperIndexByCell[idx];
+        if (bumperIdx < 0) continue;
+
+        const bmp = maze.bumpers[bumperIdx];
+        const diffX = this.x - bmp.x;
+        const diffZ = this.z - bmp.z;
+        const distSq = diffX * diffX + diffZ * diffZ;
+        if (distSq >= minDistSq) continue;
+
+        let nx = 1;
+        let nz = 0;
+        let dist = 0;
+        if (distSq > 1e-12) {
+          dist = Math.sqrt(distSq);
+          nx = diffX / dist;
+          nz = diffZ / dist;
+        }
+        const penetration = minDist - dist;
+        this.x += nx * penetration;
+        this.z += nz * penetration;
+        bumped = true;
+
+        const vn = this.vx * nx + this.vz * nz;
+        if (vn < 0.1) {
+          const vtX = this.vx - vn * nx;
+          const vtZ = this.vz - vn * nz;
+          const outSpeed = Math.min(
+            BUMPER_MAX_BOUNCE_SPEED,
+            Math.max(BUMPER_MIN_BOUNCE_SPEED, -vn * BUMPER_RESTITUTION),
+          );
+          this.vx = vtX + nx * outSpeed;
+          this.vz = vtZ + nz * outSpeed;
+
+          const hSpeed = Math.hypot(this.vx, this.vz);
+          if (hSpeed > BUMPER_MAX_BOUNCE_SPEED) {
+            const scale = BUMPER_MAX_BOUNCE_SPEED / hSpeed;
+            this.vx *= scale;
+            this.vz *= scale;
+          }
+
+          if (outSpeed > this.lastBumperHitSpeed) {
+            this.lastBumperHitIndex = bumperIdx;
+            this.lastBumperHitSpeed = outSpeed;
+            this.lastBumperHitX = bmp.x + nx * BUMPER_RADIUS;
+            this.lastBumperHitZ = bmp.z + nz * BUMPER_RADIUS;
+          }
+        }
+      }
+    }
+
+    return bumped;
+  }
+
+  private checkGroundedContacts(params: PhysicsStepParams): void {
+    const { maze } = params;
+    const gx = Math.floor(this.x + maze.halfWidth);
+    const gz = Math.floor(this.z + maze.halfHeight);
+    if (gx < 0 || gx >= maze.width || gz < 0 || gz >= maze.height) return;
+
+    const currIdx = gz * maze.width + gx;
+    if (maze.cells[currIdx] === CELL_FRAGILE) {
+      const fragIdx = maze.fragileIndexByCell[currIdx];
+      if (fragIdx >= 0 && !isFragileCollapsedAt(fragIdx, params)) {
+        this.lastFragileTouchedIndex = fragIdx;
+      }
+    }
+
+    if (maze.relays.length === 0) return;
+    const radiusSq = RELAY_TRIGGER_RADIUS * RELAY_TRIGGER_RADIUS;
+    for (let dz = -1; dz <= 1; dz++) {
+      const nz = gz + dz;
+      if (nz < 0 || nz >= maze.height) continue;
+      const rowOffset = nz * maze.width;
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = gx + dx;
+        if (nx < 0 || nx >= maze.width) continue;
+        const idx = rowOffset + nx;
+        if (maze.cells[idx] !== CELL_RELAY) continue;
+        const relayIdx = maze.relayIndexByCell[idx];
+        if (relayIdx < 0) continue;
+        if (
+          params.relayCollectedByIndex &&
+          relayIdx < params.relayCollectedByIndex.length &&
+          params.relayCollectedByIndex[relayIdx] !== 0
+        ) {
+          continue;
+        }
+        const relay = maze.relays[relayIdx];
+        const diffX = this.x - relay.x;
+        const diffZ = this.z - relay.z;
+        if (diffX * diffX + diffZ * diffZ <= radiusSq) {
+          this.lastRelayActivatedIndex = relayIdx;
         }
       }
     }
@@ -517,7 +762,7 @@ export class MazePhysics {
     }
   }
 
-  private resolveFloorAndOpenings(maze: CompiledMaze, trapPhysicsOpen: boolean): void {
+  private resolveFloorAndOpenings(maze: CompiledMaze, params: PhysicsStepParams): void {
     const gx = Math.floor(this.x + maze.halfWidth);
     const gz = Math.floor(this.z + maze.halfHeight);
 
@@ -529,13 +774,29 @@ export class MazePhysics {
       const idx = gz * maze.width + gx;
       const cellType = maze.cells[idx];
       if (cellType === CELL_PORTAL) {
-        rHole = PORTAL_HOLE_RADIUS;
-        holeCX = gx - maze.halfWidth + 0.5;
-        holeCZ = gz - maze.halfHeight + 0.5;
-      } else if (cellType === CELL_TRAP && (trapPhysicsOpen || this.y < TRAP_ANTI_ELEVATION_Y)) {
-        rHole = TRAP_HOLE_RADIUS;
-        holeCX = gx - maze.halfWidth + 0.5;
-        holeCZ = gz - maze.halfHeight + 0.5;
+        const portalIdx = maze.portalIndexByCell[idx];
+        if (portalIdx >= 0 && !isPortalLocked(maze.portals[portalIdx], params)) {
+          rHole = PORTAL_HOLE_RADIUS;
+          holeCX = gx - maze.halfWidth + 0.5;
+          holeCZ = gz - maze.halfHeight + 0.5;
+        }
+      } else if (cellType === CELL_TRAP) {
+        const trapIdx = maze.trapIndexByCell[idx];
+        if (trapIdx >= 0 && (isTrapOpenAt(trapIdx, params) || this.y < TRAP_ANTI_ELEVATION_Y)) {
+          rHole = TRAP_HOLE_RADIUS;
+          holeCX = gx - maze.halfWidth + 0.5;
+          holeCZ = gz - maze.halfHeight + 0.5;
+        }
+      } else if (cellType === CELL_FRAGILE) {
+        const fragIdx = maze.fragileIndexByCell[idx];
+        if (
+          fragIdx >= 0 &&
+          (isFragileCollapsedAt(fragIdx, params) || this.y < TRAP_ANTI_ELEVATION_Y)
+        ) {
+          rHole = FRAGILE_HOLE_RADIUS;
+          holeCX = maze.fragiles[fragIdx].x;
+          holeCZ = maze.fragiles[fragIdx].z;
+        }
       }
     }
 
@@ -620,7 +881,7 @@ export class MazePhysics {
     this.qw = nextW * invLen;
   }
 
-  private checkTriggers(maze: CompiledMaze, trapPhysicsOpen: boolean): PhysicsTriggerEvent | null {
+  private checkTriggers(maze: CompiledMaze, params: PhysicsStepParams): PhysicsTriggerEvent | null {
     const gx = Math.floor(this.x + maze.halfWidth);
     const gz = Math.floor(this.z + maze.halfHeight);
     if (gx < 0 || gx >= maze.width || gz < 0 || gz >= maze.height) return null;
@@ -632,6 +893,7 @@ export class MazePhysics {
       const portalIdx = maze.portalIndexByCell[idx];
       if (portalIdx >= 0) {
         const portal = maze.portals[portalIdx];
+        if (isPortalLocked(portal, params)) return null;
         const dist = Math.hypot(this.x - portal.x, this.z - portal.z);
         if (dist < PORTAL_TRIGGER_RADIUS && this.y <= PORTAL_TRIGGER_Y) {
           this.triggered = true;
@@ -644,12 +906,30 @@ export class MazePhysics {
           };
         }
       }
-    } else if (cellType === CELL_TRAP && (trapPhysicsOpen || this.y < TRAP_ANTI_ELEVATION_Y)) {
+    } else if (cellType === CELL_TRAP) {
       const trapIdx = maze.trapIndexByCell[idx];
-      if (trapIdx >= 0) {
+      if (trapIdx >= 0 && (isTrapOpenAt(trapIdx, params) || this.y < TRAP_ANTI_ELEVATION_Y)) {
         const trap = maze.traps[trapIdx];
         const dist = Math.hypot(this.x - trap.x, this.z - trap.z);
         if (dist < TRAP_HOLE_RADIUS && this.y <= TRAP_TRIGGER_Y) {
+          this.triggered = true;
+          return {
+            kind: 'trap',
+            x: this.x,
+            y: this.y,
+            z: this.z,
+          };
+        }
+      }
+    } else if (cellType === CELL_FRAGILE) {
+      const fragIdx = maze.fragileIndexByCell[idx];
+      if (
+        fragIdx >= 0 &&
+        (isFragileCollapsedAt(fragIdx, params) || this.y < TRAP_ANTI_ELEVATION_Y)
+      ) {
+        const frag = maze.fragiles[fragIdx];
+        const dist = Math.hypot(this.x - frag.x, this.z - frag.z);
+        if (dist < FRAGILE_HOLE_RADIUS && this.y <= TRAP_TRIGGER_Y) {
           this.triggered = true;
           return {
             kind: 'trap',

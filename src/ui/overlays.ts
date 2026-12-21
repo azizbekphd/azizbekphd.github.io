@@ -3,6 +3,7 @@ export interface AppOverlays {
   setReady: (ready: boolean) => void;
   setOrientationBlocked: (isLandscape: boolean) => void;
   setCanGoBack: (canGoBack: boolean) => void;
+  setKeyProgress: (collected: number, total: number, justCollected: boolean) => void;
   dispose: () => void;
 }
 
@@ -295,6 +296,73 @@ function createBackArrowSvg(): SVGSVGElement {
   return svg;
 }
 
+function createPadlockSvg(): SVGSVGElement {
+  const svg = createSvgElement('svg', {
+    class: 'key-hud__lock',
+    viewBox: '0 0 16 16',
+    width: '15',
+    height: '15',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  const shackle = createSvgElement('path', {
+    class: 'key-hud__shackle',
+    d: 'M5.1 7.2V5.3C5.1 3.53 6.4 2.1 8 2.1C9.6 2.1 10.9 3.53 10.9 5.3V7.2',
+    stroke: 'currentColor',
+    'stroke-width': '1.5',
+    'stroke-linecap': 'round',
+  });
+  const body = createSvgElement('rect', {
+    x: '3.2',
+    y: '7',
+    width: '9.6',
+    height: '7',
+    rx: '1.6',
+    fill: 'currentColor',
+    'fill-opacity': '0.2',
+    stroke: 'currentColor',
+    'stroke-width': '1.35',
+  });
+  const keyholeDot = createSvgElement('circle', {
+    cx: '8',
+    cy: '10.1',
+    r: '1.1',
+    fill: 'currentColor',
+  });
+  const keyholeStem = createSvgElement('rect', {
+    x: '7.45',
+    y: '10.4',
+    width: '1.1',
+    height: '2.1',
+    rx: '0.5',
+    fill: 'currentColor',
+  });
+  svg.append(shackle, body, keyholeDot, keyholeStem);
+  return svg;
+}
+
+function createKeyIconSvg(): SVGSVGElement {
+  const svg = createSvgElement('svg', {
+    class: 'key-hud__icon',
+    viewBox: '0 0 20 20',
+    width: '18',
+    height: '18',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  const shape = createSvgElement('path', {
+    d: 'M9.05 8.85A3.8 3.8 0 1 0 9.05 11.15H12.9V13.35H14.55V11.15H15.85V14.35H17.75V8.85H9.05ZM5.5 11.75A1.75 1.75 0 1 1 5.5 8.25A1.75 1.75 0 0 1 5.5 11.75Z',
+    'fill-rule': 'evenodd',
+    'clip-rule': 'evenodd',
+    fill: 'currentColor',
+    stroke: 'currentColor',
+    'stroke-width': '0.35',
+    'stroke-linejoin': 'round',
+  });
+  svg.appendChild(shape);
+  return svg;
+}
+
 export function createOverlays(
   root: HTMLElement,
   isMobile: boolean,
@@ -329,6 +397,162 @@ export function createOverlays(
   let landscape = false;
   const backSlot = initOverlaySlot(backButton, false);
 
+  const keyHudWrap = document.createElement('div');
+  keyHudWrap.className = 'key-hud-wrap';
+
+  const keyHud = document.createElement('div');
+  keyHud.className = 'key-hud';
+  const keyHudLock = createPadlockSvg();
+  const keyHudSlots = document.createElement('div');
+  keyHudSlots.className = 'key-hud__slots';
+  const keyHudCount = document.createElement('span');
+  keyHudCount.className = 'key-hud__count';
+  keyHudCount.textContent = '0/0';
+  keyHud.append(keyHudLock, keyHudSlots, keyHudCount);
+
+  const keyToast = document.createElement('div');
+  keyToast.className = 'key-hud__toast';
+  keyHudWrap.append(keyHud, keyToast);
+  shell.appendChild(keyHudWrap);
+
+  const keyHudSlot = initOverlaySlot(keyHudWrap, false);
+
+  const setToastVisible = (visible: boolean) => {
+    keyToast.classList.toggle('is-visible', visible);
+    keyToast.setAttribute('aria-hidden', visible ? 'false' : 'true');
+  };
+  setToastVisible(false);
+
+  let keyTotal = 0;
+  let keySlotEls: HTMLSpanElement[] = [];
+  let slotPopTimers: (number | null)[] = [];
+  let pulseTimer: number | null = null;
+  let toastTimer: number | null = null;
+  let sheenFlip = false;
+
+  const clearSlotPopTimers = () => {
+    for (let i = 0; i < slotPopTimers.length; i++) {
+      const id = slotPopTimers[i];
+      if (id !== null) {
+        window.clearTimeout(id);
+        slotPopTimers[i] = null;
+      }
+    }
+  };
+
+  const clearKeyEffects = () => {
+    clearSlotPopTimers();
+    if (pulseTimer !== null) {
+      window.clearTimeout(pulseTimer);
+      pulseTimer = null;
+    }
+    if (toastTimer !== null) {
+      window.clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    keyHud.classList.remove('is-pulse-gold', 'is-pulse-emerald', 'is-sheen-a', 'is-sheen-b');
+    for (let i = 0; i < keySlotEls.length; i++) {
+      keySlotEls[i].classList.remove('is-just-collected');
+    }
+    setToastVisible(false);
+  };
+
+  const syncKeyHudVisibility = () => {
+    const keyHudVisible = keyTotal > 0 && ready && !landscape;
+    setOverlayVisible(keyHudSlot, keyHudVisible);
+    if (!keyHudVisible) {
+      setToastVisible(false);
+    }
+  };
+
+  const setKeyProgress = (collected: number, total: number, justCollected: boolean) => {
+    const safeTotal = Math.max(0, total);
+    const safeCollected = Math.max(0, Math.min(safeTotal, collected));
+
+    if (safeTotal !== keyTotal) {
+      clearSlotPopTimers();
+      keyTotal = safeTotal;
+      keySlotEls = [];
+      slotPopTimers = [];
+      const nodes: HTMLSpanElement[] = [];
+      for (let i = 0; i < safeTotal; i++) {
+        const slot = document.createElement('span');
+        slot.className = 'key-hud__slot';
+        slot.appendChild(createKeyIconSvg());
+        nodes.push(slot);
+        keySlotEls.push(slot);
+        slotPopTimers.push(null);
+      }
+      keyHudSlots.replaceChildren(...nodes);
+    }
+
+    const isUnlocked = safeTotal > 0 && safeCollected >= safeTotal;
+    keyHud.classList.toggle('is-unlocked', isUnlocked);
+    keyHudCount.textContent = `${safeCollected}/${safeTotal}`;
+    keyHud.setAttribute('aria-label', `Keys ${safeCollected} of ${safeTotal}`);
+
+    for (let i = 0; i < keySlotEls.length; i++) {
+      keySlotEls[i].classList.toggle('is-collected', i < safeCollected);
+    }
+
+    syncKeyHudVisibility();
+
+    if (!justCollected || safeTotal <= 0) {
+      clearKeyEffects();
+      return;
+    }
+
+    const newlyCollectedIdx = safeCollected - 1;
+    if (newlyCollectedIdx >= 0 && newlyCollectedIdx < keySlotEls.length) {
+      const slotEl = keySlotEls[newlyCollectedIdx];
+      slotEl.classList.add('is-just-collected');
+      const prevId = slotPopTimers[newlyCollectedIdx];
+      if (prevId !== null) window.clearTimeout(prevId);
+      slotPopTimers[newlyCollectedIdx] = window.setTimeout(() => {
+        slotPopTimers[newlyCollectedIdx] = null;
+        slotEl.classList.remove('is-just-collected');
+      }, 650);
+    }
+
+    sheenFlip = !sheenFlip;
+    keyHud.classList.toggle('is-pulse-gold', !isUnlocked);
+    keyHud.classList.toggle('is-pulse-emerald', isUnlocked);
+    keyHud.classList.toggle('is-sheen-a', sheenFlip);
+    keyHud.classList.toggle('is-sheen-b', !sheenFlip);
+    if (pulseTimer !== null) window.clearTimeout(pulseTimer);
+    pulseTimer = window.setTimeout(() => {
+      pulseTimer = null;
+      keyHud.classList.remove('is-pulse-gold', 'is-pulse-emerald', 'is-sheen-a', 'is-sheen-b');
+    }, 650);
+
+    keyToast.textContent = isUnlocked ? 'NEXT UNLOCKED' : `KEY ${safeCollected}/${safeTotal}`;
+    keyToast.classList.toggle('is-emerald', isUnlocked);
+    if (ready && !landscape) {
+      setToastVisible(true);
+      if (toastTimer !== null) window.clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(() => {
+        toastTimer = null;
+        setToastVisible(false);
+      }, isUnlocked ? 1900 : 1400);
+    }
+  };
+
+  const disposeKeyHud = () => {
+    clearSlotPopTimers();
+    if (pulseTimer !== null) {
+      window.clearTimeout(pulseTimer);
+      pulseTimer = null;
+    }
+    if (toastTimer !== null) {
+      window.clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    if (keyHudSlot.hideTimer !== null) {
+      window.clearTimeout(keyHudSlot.hideTimer);
+      keyHudSlot.hideTimer = null;
+    }
+  };
+
   const syncBackVisibility = () => {
     const backVisible = canGoBack && ready && !landscape;
     backButton.disabled = !backVisible;
@@ -336,6 +560,7 @@ export function createOverlays(
     setOverlayVisible(backSlot, backVisible);
   };
   syncBackVisibility();
+  syncKeyHudVisibility();
 
   if (!isMobile) {
     root.replaceChildren(shell);
@@ -347,11 +572,13 @@ export function createOverlays(
         canGoBack = nextCanGoBack;
         syncBackVisibility();
       },
+      setKeyProgress,
       dispose() {
         if (backSlot.hideTimer !== null) {
           window.clearTimeout(backSlot.hideTimer);
           backSlot.hideTimer = null;
         }
+        disposeKeyHud();
         backButton.removeEventListener('click', onBackClick);
         shell.remove();
       },
@@ -413,6 +640,7 @@ export function createOverlays(
     setOverlayVisible(orientationSlot, landscape);
     setOverlayVisible(tapSlot, !landscape && !ready);
     syncBackVisibility();
+    syncKeyHudVisibility();
   };
 
   return {
@@ -429,11 +657,13 @@ export function createOverlays(
       canGoBack = nextCanGoBack;
       syncBackVisibility();
     },
+    setKeyProgress,
     dispose() {
       if (backSlot.hideTimer !== null) {
         window.clearTimeout(backSlot.hideTimer);
         backSlot.hideTimer = null;
       }
+      disposeKeyHud();
       backButton.removeEventListener('click', onBackClick);
       if (tapSlot.hideTimer !== null) {
         window.clearTimeout(tapSlot.hideTimer);

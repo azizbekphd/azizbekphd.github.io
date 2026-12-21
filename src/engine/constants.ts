@@ -55,6 +55,25 @@ export const SLOT_MAX_WALLS = 512;
 export const SLOT_MAX_FLOORS = 512;
 export const SLOT_MAX_PORTALS = 8;
 export const SLOT_MAX_TRAPS = 48;
+export const SLOT_MAX_RELAYS = 8;
+export const SLOT_MAX_FRAGILE = 40;
+export const SLOT_MAX_BOOSTS = 24;
+export const SLOT_MAX_BUMPERS = 16;
+
+export const RELAY_TRIGGER_RADIUS = 0.44;
+export const RELAY_COLLECT_ANIM_SECONDS = 0.85;
+export const KEY_PICKUP_PULSE_SECONDS = 0.72;
+export const FRAGILE_HOLE_RADIUS = 0.44;
+export const FRAGILE_COLLAPSE_SECONDS = 0.42;
+export const FRAGILE_RESPAWN_SECONDS = 3.4;
+export const FRAGILE_REGEN_SECONDS = 0.35;
+export const BOOST_ACCEL = 54.0;
+export const BOOST_LANE_CENTER_ACCEL = 14.0;
+export const BOOST_MAX_SPEED = 11.8;
+export const BUMPER_RADIUS = 0.26;
+export const BUMPER_RESTITUTION = 1.45;
+export const BUMPER_MIN_BOUNCE_SPEED = 7.4;
+export const BUMPER_MAX_BOUNCE_SPEED = 11.5;
 
 export function expLerpFactor(factorAt60Hz: number, dt: number): number {
   if (dt <= 0) return 0;

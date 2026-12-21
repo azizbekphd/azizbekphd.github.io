@@ -3,7 +3,15 @@ import { compileMaze } from '../maze/compiledMaze';
 import { generateMaze } from '../maze/generator';
 import { levelRetry } from '../maze/levels';
 import { resolvePortalDestination } from '../maze/routing';
-import { TILE_VOID } from '../maze/tileConstants';
+import {
+  createBoostTile,
+  createBumperTile,
+  createFragileTile,
+  createPortalTile,
+  createRelayTile,
+  createTrapTile,
+  TILE_VOID,
+} from '../maze/tileConstants';
 import {
   BALL_RADIUS,
   BLACK_HOLE_WALL_CLEARANCE,
@@ -433,5 +441,249 @@ describe('MazePhysics', () => {
     expect(lastTrigger?.destination).toBe('endless/retry');
     const target = resolvePortalDestination(lastTrigger!.destination!, '/endless/abc/retry');
     expect(target.path).toBe('/endless/abc');
+  });
+
+  it('blocks drop and suction on a locked portal until unlocked', () => {
+    const maze = compileMaze([
+      [1, 1, 1],
+      [1, createPortalTile('endless', 'NEXT', '#00ff88', true), 1],
+      [1, 1, 1],
+    ]);
+    const physics = new MazePhysics();
+    physics.resetAt(0, BALL_RADIUS, 0);
+
+    const lockedRes = stepDuration(physics, 0.5, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      portalUnlocked: false,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(lockedRes.lastTrigger).toBeNull();
+    expect(physics.y).toBeCloseTo(BALL_RADIUS, 4);
+
+    const unlockedRes = stepDuration(physics, 0.6, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      portalUnlocked: true,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(unlockedRes.lastTrigger?.kind).toBe('portal');
+  });
+
+  it('supports per-instance phased traps independently', () => {
+    const maze = compileMaze([
+      [1, 1, 1, 1],
+      [1, createTrapTile(0), createTrapTile(0.5), 1],
+      [1, 1, 1, 1],
+    ]);
+    const trapProgressByIndex = new Float32Array([1, 0]);
+    const trapOpenByIndex = new Uint8Array([1, 0]);
+
+    const physics = new MazePhysics();
+    // Closed second trap supports the ball
+    physics.resetAt(maze.traps[1].x, BALL_RADIUS, maze.traps[1].z);
+    const closedRes = stepDuration(physics, 0.4, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 1,
+      trapPhysicsOpen: true,
+      trapProgressByIndex,
+      trapOpenByIndex,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(closedRes.lastTrigger).toBeNull();
+    expect(physics.y).toBeCloseTo(BALL_RADIUS, 4);
+
+    // Open first trap drops the ball
+    physics.resetAt(maze.traps[0].x, BALL_RADIUS, maze.traps[0].z);
+    const openRes = stepDuration(physics, 0.6, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      trapProgressByIndex,
+      trapOpenByIndex,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(openRes.lastTrigger?.kind).toBe('trap');
+  });
+
+  it('accelerates ball along boost strip direction', () => {
+    const maze = compileMaze([
+      [1, 1, 1, 1, 1],
+      [1, createBoostTile(1, 0), 0, 0, 1],
+      [1, 1, 1, 1, 1],
+    ]);
+    const physics = new MazePhysics();
+    physics.resetAt(maze.boosts[0].x, BALL_RADIUS, maze.boosts[0].z);
+
+    stepDuration(physics, 0.12, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+
+    expect(physics.vx).toBeGreaterThan(3.5);
+    expect(physics.x).toBeGreaterThan(maze.boosts[0].x + 0.25);
+  });
+
+  it('bounces ball elastically off pinball bumpers and records hit index', () => {
+    const maze = compileMaze([
+      [1, 1, 1, 1, 1],
+      [1, 0, createBumperTile(), 0, 1],
+      [1, 1, 1, 1, 1],
+    ]);
+    const physics = new MazePhysics();
+    physics.resetAt(maze.bumpers[0].x - 0.62, BALL_RADIUS, maze.bumpers[0].z);
+    physics.vx = 4.0;
+
+    let hitIdx = -1;
+    for (let i = 0; i < 15; i++) {
+      physics.step(1 / 60, {
+        maze,
+        phase: 'idle',
+        controlsEnabled: true,
+        isMobile: false,
+        targetGravityX: 0,
+        targetGravityY: GRAVITY_Y,
+        targetGravityZ: 0,
+        trapProgress: 0,
+        trapPhysicsOpen: false,
+        transitionTargetX: 0,
+        transitionTargetZ: 0,
+      });
+      if (physics.lastBumperHitIndex >= 0) {
+        hitIdx = physics.lastBumperHitIndex;
+        break;
+      }
+    }
+
+    expect(hitIdx).toBe(0);
+    expect(physics.vx).toBeLessThan(-5.0);
+    expect(Number.isFinite(physics.x)).toBe(true);
+    expect(Number.isFinite(physics.z)).toBe(true);
+  });
+
+  it('supports intact fragile tile, reports touch, and triggers trap fail when collapsed', () => {
+    const maze = compileMaze([
+      [1, 1, 1],
+      [1, createFragileTile(), 1],
+      [1, 1, 1],
+    ]);
+    const physics = new MazePhysics();
+    physics.resetAt(0, BALL_RADIUS, 0);
+
+    const intactCollapsed = new Uint8Array([0]);
+    physics.step(1 / 60, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      fragileCollapsedByIndex: intactCollapsed,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(physics.lastFragileTouchedIndex).toBe(0);
+    expect(physics.y).toBeCloseTo(BALL_RADIUS, 4);
+
+    const fallenCollapsed = new Uint8Array([1]);
+    const failRes = stepDuration(physics, 0.6, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      fragileCollapsedByIndex: fallenCollapsed,
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(failRes.lastTrigger?.kind).toBe('trap');
+  });
+
+  it('activates uncollected relay when ball rolls over it', () => {
+    const maze = compileMaze([
+      [1, 1, 1, 1],
+      [1, 9, createRelayTile(), 1],
+      [1, 1, 1, 1],
+    ]);
+    const physics = new MazePhysics();
+    physics.resetAt(maze.relays[0].x, BALL_RADIUS, maze.relays[0].z);
+
+    physics.step(1 / 60, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      relayCollectedByIndex: new Uint8Array([0]),
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(physics.lastRelayActivatedIndex).toBe(0);
+
+    physics.step(1 / 60, {
+      maze,
+      phase: 'idle',
+      controlsEnabled: true,
+      isMobile: false,
+      targetGravityX: 0,
+      targetGravityY: GRAVITY_Y,
+      targetGravityZ: 0,
+      trapProgress: 0,
+      trapPhysicsOpen: false,
+      relayCollectedByIndex: new Uint8Array([1]),
+      transitionTargetX: 0,
+      transitionTargetZ: 0,
+    });
+    expect(physics.lastRelayActivatedIndex).toBe(-1);
   });
 });

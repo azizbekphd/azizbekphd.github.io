@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CELL_BOOST,
+  CELL_BUMPER,
   CELL_FLOOR,
+  CELL_FRAGILE,
   CELL_PORTAL,
+  CELL_RELAY,
   CELL_START,
   CELL_TRAP,
   CELL_VOID,
@@ -18,7 +22,15 @@ import {
   toWorldXZ,
 } from './compiledMaze';
 import { levelHome } from './levels';
-import { TILE_VOID } from './tileConstants';
+import {
+  createBoostTile,
+  createBumperTile,
+  createFragileTile,
+  createPortalTile,
+  createRelayTile,
+  createTrapTile,
+  TILE_VOID,
+} from './tileConstants';
 
 describe('compiledMaze', () => {
   it('computes world XZ coordinates centered on the grid', () => {
@@ -53,6 +65,7 @@ describe('compiledMaze', () => {
       destination: 'home',
       label: 'HOME',
       color: '#ffffff',
+      locked: false,
     });
     expect(compiled.portalIndexByCell[1 * 3 + 2]).toBe(0);
 
@@ -62,6 +75,7 @@ describe('compiledMaze', () => {
       z: 1,
       slideDirX: 1,
       slideDirZ: 0,
+      phase: 0,
     });
     expect(compiled.trapIndexByCell[2 * 3 + 1]).toBe(0);
   });
@@ -226,5 +240,44 @@ describe('compiledMaze', () => {
     expect(compiled.portalWallMasks[3]).toBe(
       WALL_MASK_S | WALL_MASK_W | WALL_MASK_E | WALL_MASK_SW | WALL_MASK_SE,
     );
+  });
+
+  it('compiles locked portals, phased traps, relays, fragiles, boosts, and bumpers', () => {
+    const map = [
+      [1, 1, 1, 1, 1],
+      [1, 9, createRelayTile('#ffbe2e'), createFragileTile(), 1],
+      [1, createBoostTile(3, 4), createBumperTile(), createTrapTile(-0.25), 1],
+      [1, 0, createPortalTile('endless', 'NEXT', '#00ff88', true), 0, 1],
+      [1, 1, 1, 1, 1],
+    ];
+    const compiled = compileMaze(map);
+
+    // start, relay, boost, bumper, and 2 floor cells emit floors; fragile does NOT
+    expect(compiled.floorCount).toBe(6);
+
+    expect(compiled.cells[1 * 5 + 2]).toBe(CELL_RELAY);
+    expect(compiled.relayIndexByCell[1 * 5 + 2]).toBe(0);
+    expect(compiled.relays).toEqual([{ x: 0, z: -1, color: '#ffbe2e' }]);
+
+    expect(compiled.cells[1 * 5 + 3]).toBe(CELL_FRAGILE);
+    expect(compiled.fragileIndexByCell[1 * 5 + 3]).toBe(0);
+    expect(compiled.fragiles).toEqual([{ x: 1, z: -1 }]);
+    expect(compiled.fragileWallMasks).toHaveLength(1);
+    expect(compiled.fragileWallMasks[0]).toBe(WALL_MASK_N | WALL_MASK_E | WALL_MASK_NW | WALL_MASK_NE | WALL_MASK_SE);
+
+    expect(compiled.cells[2 * 5 + 1]).toBe(CELL_BOOST);
+    expect(compiled.boostIndexByCell[2 * 5 + 1]).toBe(0);
+    expect(compiled.boosts[0].dirX).toBeCloseTo(0.6, 5);
+    expect(compiled.boosts[0].dirZ).toBeCloseTo(0.8, 5);
+
+    expect(compiled.cells[2 * 5 + 2]).toBe(CELL_BUMPER);
+    expect(compiled.bumperIndexByCell[2 * 5 + 2]).toBe(0);
+    expect(compiled.bumpers).toEqual([{ x: 0, z: 0 }]);
+
+    expect(compiled.traps).toHaveLength(1);
+    expect(compiled.traps[0].phase).toBeCloseTo(0.75, 5);
+
+    expect(compiled.portals).toHaveLength(1);
+    expect(compiled.portals[0].locked).toBe(true);
   });
 });

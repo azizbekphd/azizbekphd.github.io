@@ -1,5 +1,5 @@
 import { getTileType, isWall } from './types';
-import type { LevelMap, PortalTile, Tile } from './types';
+import type { BoostTile, LevelMap, PortalTile, RelayTile, Tile, TrapTile } from './types';
 import { withPerfMeasure } from '../utils/perf';
 
 export const CELL_FLOOR = 0;
@@ -8,6 +8,10 @@ export const CELL_PORTAL = 2;
 export const CELL_TRAP = 3;
 export const CELL_START = 4;
 export const CELL_VOID = 5;
+export const CELL_RELAY = 6;
+export const CELL_FRAGILE = 7;
+export const CELL_BOOST = 8;
+export const CELL_BUMPER = 9;
 
 export const WALL_MASK_N = 1 << 0;
 export const WALL_MASK_S = 1 << 1;
@@ -24,6 +28,7 @@ export interface CompiledPortal {
   destination: string;
   label?: string;
   color?: string;
+  locked: boolean;
 }
 
 export interface CompiledTrap {
@@ -31,6 +36,30 @@ export interface CompiledTrap {
   z: number;
   slideDirX: number;
   slideDirZ: number;
+  phase: number;
+}
+
+export interface CompiledRelay {
+  x: number;
+  z: number;
+  color: string;
+}
+
+export interface CompiledFragile {
+  x: number;
+  z: number;
+}
+
+export interface CompiledBoost {
+  x: number;
+  z: number;
+  dirX: number;
+  dirZ: number;
+}
+
+export interface CompiledBumper {
+  x: number;
+  z: number;
 }
 
 export interface CompiledMaze {
@@ -41,6 +70,10 @@ export interface CompiledMaze {
   cells: Uint8Array;
   portalIndexByCell: Int16Array;
   trapIndexByCell: Int16Array;
+  relayIndexByCell: Int16Array;
+  fragileIndexByCell: Int16Array;
+  boostIndexByCell: Int16Array;
+  bumperIndexByCell: Int16Array;
   wallPositions: Float32Array;
   wallCount: number;
   wallWallMasks: Uint8Array;
@@ -49,8 +82,13 @@ export interface CompiledMaze {
   floorWallMasks: Uint8Array;
   portalWallMasks: Uint8Array;
   trapWallMasks: Uint8Array;
+  fragileWallMasks: Uint8Array;
   portals: CompiledPortal[];
   traps: CompiledTrap[];
+  relays: CompiledRelay[];
+  fragiles: CompiledFragile[];
+  boosts: CompiledBoost[];
+  bumpers: CompiledBumper[];
   startX: number;
   startZ: number;
 }
@@ -81,32 +119,36 @@ function getTrapSlideDirection(map: LevelMap, x: number, z: number): [number, nu
   return [0, -1];
 }
 
-function isMapWall(map: LevelMap, x: number, z: number, width: number, height: number): boolean {
-  if (z < 0 || z >= height || x < 0 || x >= width) return false;
-  return isWall(map[z][x]);
-}
-
-function computeWallNeighborMask(
-  map: LevelMap,
+function computeCellWallMask(
+  cells: Uint8Array,
   x: number,
   z: number,
   width: number,
   height: number,
 ): number {
   let mask = 0;
-  if (isMapWall(map, x, z - 1, width, height)) mask |= WALL_MASK_N;
-  if (isMapWall(map, x, z + 1, width, height)) mask |= WALL_MASK_S;
-  if (isMapWall(map, x - 1, z, width, height)) mask |= WALL_MASK_W;
-  if (isMapWall(map, x + 1, z, width, height)) mask |= WALL_MASK_E;
-  if (isMapWall(map, x - 1, z - 1, width, height)) mask |= WALL_MASK_NW;
-  if (isMapWall(map, x + 1, z - 1, width, height)) mask |= WALL_MASK_NE;
-  if (isMapWall(map, x - 1, z + 1, width, height)) mask |= WALL_MASK_SW;
-  if (isMapWall(map, x + 1, z + 1, width, height)) mask |= WALL_MASK_SE;
+  const row = z * width;
+  const hasN = z > 0;
+  const hasS = z < height - 1;
+  const hasW = x > 0;
+  const hasE = x < width - 1;
+  if (hasN && cells[row - width + x] === CELL_WALL) mask |= WALL_MASK_N;
+  if (hasS && cells[row + width + x] === CELL_WALL) mask |= WALL_MASK_S;
+  if (hasW && cells[row + x - 1] === CELL_WALL) mask |= WALL_MASK_W;
+  if (hasE && cells[row + x + 1] === CELL_WALL) mask |= WALL_MASK_E;
+  if (hasN && hasW && cells[row - width + x - 1] === CELL_WALL) mask |= WALL_MASK_NW;
+  if (hasN && hasE && cells[row - width + x + 1] === CELL_WALL) mask |= WALL_MASK_NE;
+  if (hasS && hasW && cells[row + width + x - 1] === CELL_WALL) mask |= WALL_MASK_SW;
+  if (hasS && hasE && cells[row + width + x + 1] === CELL_WALL) mask |= WALL_MASK_SE;
   return mask;
 }
 
 function isPortalTile(cell: Tile): cell is PortalTile {
   return getTileType(cell) === 'portal';
+}
+
+function normalizePhase(raw: number): number {
+  return ((raw % 1) + 1) % 1;
 }
 
 export function compileMaze(map: LevelMap): CompiledMaze {
@@ -117,23 +159,33 @@ export function compileMaze(map: LevelMap): CompiledMaze {
     const height = map.length;
     const width = height > 0 ? map[0].length : 0;
     const cellCount = width * height;
+    const halfWidth = width * 0.5;
+    const halfHeight = height * 0.5;
 
     const cells = new Uint8Array(cellCount);
     const portalIndexByCell = new Int16Array(cellCount);
     portalIndexByCell.fill(-1);
     const trapIndexByCell = new Int16Array(cellCount);
     trapIndexByCell.fill(-1);
+    const relayIndexByCell = new Int16Array(cellCount);
+    relayIndexByCell.fill(-1);
+    const fragileIndexByCell = new Int16Array(cellCount);
+    fragileIndexByCell.fill(-1);
+    const boostIndexByCell = new Int16Array(cellCount);
+    boostIndexByCell.fill(-1);
+    const bumperIndexByCell = new Int16Array(cellCount);
+    bumperIndexByCell.fill(-1);
 
     const wallPositions = new Float32Array(cellCount * 2);
-    const wallWallMasks = new Uint8Array(cellCount);
     const floorPositions = new Float32Array(cellCount * 2);
-    const floorWallMasks = new Uint8Array(cellCount);
-    const portalWallMasks: number[] = [];
-    const trapWallMasks: number[] = [];
     let wallCount = 0;
     let floorCount = 0;
     const portals: CompiledPortal[] = [];
     const traps: CompiledTrap[] = [];
+    const relays: CompiledRelay[] = [];
+    const fragiles: CompiledFragile[] = [];
+    const boosts: CompiledBoost[] = [];
+    const bumpers: CompiledBumper[] = [];
 
     let startX = 0;
     let startZ = 0;
@@ -142,23 +194,21 @@ export function compileMaze(map: LevelMap): CompiledMaze {
     for (let z = 0; z < height; z++) {
       const row = map[z];
       const rowOffset = z * width;
+      const wz = z - halfHeight + 0.5;
       for (let x = 0; x < width; x++) {
         const cell = row[x];
         const idx = rowOffset + x;
         const type = getTileType(cell);
-        const wx = x - width * 0.5 + 0.5;
-        const wz = z - height * 0.5 + 0.5;
+        const wx = x - halfWidth + 0.5;
 
         if (type === 'wall') {
           cells[idx] = CELL_WALL;
-          wallWallMasks[wallCount] = computeWallNeighborMask(map, x, z, width, height);
           const base = wallCount * 2;
           wallPositions[base] = wx;
           wallPositions[base + 1] = wz;
           wallCount++;
         } else if (type === 'start') {
           cells[idx] = CELL_START;
-          floorWallMasks[floorCount] = computeWallNeighborMask(map, x, z, width, height);
           const base = floorCount * 2;
           floorPositions[base] = wx;
           floorPositions[base + 1] = wz;
@@ -170,7 +220,6 @@ export function compileMaze(map: LevelMap): CompiledMaze {
           }
         } else if (type === 'floor') {
           cells[idx] = CELL_FLOOR;
-          floorWallMasks[floorCount] = computeWallNeighborMask(map, x, z, width, height);
           const base = floorCount * 2;
           floorPositions[base] = wx;
           floorPositions[base + 1] = wz;
@@ -178,9 +227,58 @@ export function compileMaze(map: LevelMap): CompiledMaze {
         } else if (type === 'trap') {
           cells[idx] = CELL_TRAP;
           const [slideDirX, slideDirZ] = getTrapSlideDirection(map, x, z);
+          const rawPhase =
+            typeof cell === 'object' && cell !== null && typeof (cell as TrapTile).phase === 'number'
+              ? ((cell as TrapTile).phase as number)
+              : 0;
           trapIndexByCell[idx] = traps.length;
-          traps.push({ x: wx, z: wz, slideDirX, slideDirZ });
-          trapWallMasks.push(computeWallNeighborMask(map, x, z, width, height));
+          traps.push({
+            x: wx,
+            z: wz,
+            slideDirX,
+            slideDirZ,
+            phase: normalizePhase(rawPhase),
+          });
+        } else if (type === 'relay') {
+          cells[idx] = CELL_RELAY;
+          const base = floorCount * 2;
+          floorPositions[base] = wx;
+          floorPositions[base + 1] = wz;
+          floorCount++;
+          const color =
+            typeof cell === 'object' &&
+            cell !== null &&
+            typeof (cell as RelayTile).color === 'string'
+              ? ((cell as RelayTile).color as string)
+              : '#ffbe2e';
+          relayIndexByCell[idx] = relays.length;
+          relays.push({ x: wx, z: wz, color });
+        } else if (type === 'fragile') {
+          cells[idx] = CELL_FRAGILE;
+          fragileIndexByCell[idx] = fragiles.length;
+          fragiles.push({ x: wx, z: wz });
+        } else if (type === 'boost') {
+          cells[idx] = CELL_BOOST;
+          const base = floorCount * 2;
+          floorPositions[base] = wx;
+          floorPositions[base + 1] = wz;
+          floorCount++;
+          const boostTile = typeof cell === 'object' && cell !== null ? (cell as BoostTile) : null;
+          const rawDX = boostTile && typeof boostTile.dirX === 'number' ? boostTile.dirX : 1;
+          const rawDZ = boostTile && typeof boostTile.dirZ === 'number' ? boostTile.dirZ : 0;
+          const len = Math.hypot(rawDX, rawDZ);
+          const dirX = len > 1e-6 ? rawDX / len : 1;
+          const dirZ = len > 1e-6 ? rawDZ / len : 0;
+          boostIndexByCell[idx] = boosts.length;
+          boosts.push({ x: wx, z: wz, dirX, dirZ });
+        } else if (type === 'bumper') {
+          cells[idx] = CELL_BUMPER;
+          const base = floorCount * 2;
+          floorPositions[base] = wx;
+          floorPositions[base + 1] = wz;
+          floorCount++;
+          bumperIndexByCell[idx] = bumpers.length;
+          bumpers.push({ x: wx, z: wz });
         } else if (isPortalTile(cell)) {
           cells[idx] = CELL_PORTAL;
           portalIndexByCell[idx] = portals.length;
@@ -190,12 +288,48 @@ export function compileMaze(map: LevelMap): CompiledMaze {
             destination: cell.destination,
             label: cell.label,
             color: cell.color,
+            locked: Boolean(cell.locked),
           });
-          portalWallMasks.push(computeWallNeighborMask(map, x, z, width, height));
         } else if (type === 'void') {
           cells[idx] = CELL_VOID;
         } else {
           cells[idx] = CELL_FLOOR;
+          const base = floorCount * 2;
+          floorPositions[base] = wx;
+          floorPositions[base + 1] = wz;
+          floorCount++;
+        }
+      }
+    }
+
+    // Bake 8-neighbor wall masks directly from the populated cells Uint8Array (zero getTileType calls)
+    const wallWallMasks = new Uint8Array(wallCount);
+    const floorWallMasks = new Uint8Array(floorCount);
+    const portalWallMasks = new Uint8Array(portals.length);
+    const trapWallMasks = new Uint8Array(traps.length);
+    const fragileWallMasks = new Uint8Array(fragiles.length);
+    let wallI = 0;
+    let floorI = 0;
+    let portalI = 0;
+    let trapI = 0;
+    let fragileI = 0;
+
+    for (let z = 0; z < height; z++) {
+      const rowOffset = z * width;
+      for (let x = 0; x < width; x++) {
+        const c = cells[rowOffset + x];
+        if (c === CELL_VOID) continue;
+        const mask = computeCellWallMask(cells, x, z, width, height);
+        if (c === CELL_WALL) {
+          wallWallMasks[wallI++] = mask;
+        } else if (c === CELL_PORTAL) {
+          portalWallMasks[portalI++] = mask;
+        } else if (c === CELL_TRAP) {
+          trapWallMasks[trapI++] = mask;
+        } else if (c === CELL_FRAGILE) {
+          fragileWallMasks[fragileI++] = mask;
+        } else {
+          floorWallMasks[floorI++] = mask;
         }
       }
     }
@@ -203,21 +337,30 @@ export function compileMaze(map: LevelMap): CompiledMaze {
     return {
       width,
       height,
-      halfWidth: width * 0.5,
-      halfHeight: height * 0.5,
+      halfWidth,
+      halfHeight,
       cells,
       portalIndexByCell,
       trapIndexByCell,
+      relayIndexByCell,
+      fragileIndexByCell,
+      boostIndexByCell,
+      bumperIndexByCell,
       wallPositions: wallPositions.subarray(0, wallCount * 2),
       wallCount,
-      wallWallMasks: wallWallMasks.subarray(0, wallCount),
+      wallWallMasks,
       floorPositions: floorPositions.subarray(0, floorCount * 2),
       floorCount,
-      floorWallMasks: floorWallMasks.subarray(0, floorCount),
-      portalWallMasks: new Uint8Array(portalWallMasks),
-      trapWallMasks: new Uint8Array(trapWallMasks),
+      floorWallMasks,
+      portalWallMasks,
+      trapWallMasks,
+      fragileWallMasks,
       portals,
       traps,
+      relays,
+      fragiles,
+      boosts,
+      bumpers,
       startX,
       startZ,
     };

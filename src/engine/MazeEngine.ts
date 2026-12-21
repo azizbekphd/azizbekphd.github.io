@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import type { HistoryDirection } from '../app/router';
+import type { CompiledMaze } from '../maze/compiledMaze';
 import type { MazeDescriptor } from '../maze/types';
 import { mazeFromPath, resolveFailDestination, resolvePortalDestination } from '../maze/routing';
 import { markDuration, updateRuntimeStats } from '../utils/perf';
 import { createBallStudioEnv } from './ballStudioEnv';
-import { BoardSlot } from './BoardSlot';
+import { BoardSlot, type RelayGuideTarget } from './BoardSlot';
 import {
   BALL_RADIUS,
   BLACK_HOLE_CAMERA_FOV_PULL,
@@ -15,10 +16,18 @@ import {
   DEFAULT_CAMERA_FOV,
   DESKTOP_BOARD_LERP_60,
   DROP_DISTANCE,
+  FRAGILE_COLLAPSE_SECONDS,
+  FRAGILE_REGEN_SECONDS,
+  FRAGILE_RESPAWN_SECONDS,
   MAX_FRAME_DT,
   MOBILE_BOARD_LERP_60,
   NEXT_BOARD_LERP_60,
+  RELAY_COLLECT_ANIM_SECONDS,
   SHADOW_HANDOFF_ACTIVE_OPACITY,
+  SLOT_MAX_BUMPERS,
+  SLOT_MAX_FRAGILE,
+  SLOT_MAX_RELAYS,
+  SLOT_MAX_TRAPS,
   TRANSITION_CAMERA_HEIGHT_BOOST,
   TRANSITION_FOV_BOOST,
   expLerpFactor,
@@ -37,6 +46,7 @@ import {
   type TransitionPhase,
 } from './transition';
 import {
+  TRAP_CYCLE_S,
   computeTrapDoorProgress,
   computeTrapRingAngle,
   computeTrapRingPulse,
@@ -50,6 +60,7 @@ export interface MazeEngineOptions {
   isMobile: boolean;
   initialReady: boolean;
   onNavigate: (path: string, fromPath: string) => void;
+  onKeyProgress?: (collected: number, total: number, justCollected: boolean) => void;
 }
 
 const FOV_APPLY_EPSILON = 0.02;
@@ -95,14 +106,46 @@ export class MazeEngine {
   private isReady: boolean;
   private readonly isMobile: boolean;
   private readonly onNavigate: (path: string, fromPath: string) => void;
+  private readonly onKeyProgress?: (collected: number, total: number, justCollected: boolean) => void;
 
   private rafId = 0;
   private disposed = false;
   private lastFrameTimeMs = 0;
   private elapsedTime = 0;
-  private trapPhysicsOpen = false;
   private transitionStartMs = 0;
   private shadowFocusLowerBoard = false;
+
+  private readonly activeTrapStates = new Float32Array(SLOT_MAX_TRAPS * 4);
+  private readonly nextTrapStates = new Float32Array(SLOT_MAX_TRAPS * 4);
+  private readonly activeTrapProgress = new Float32Array(SLOT_MAX_TRAPS);
+  private readonly activeTrapOpen = new Uint8Array(SLOT_MAX_TRAPS);
+  private readonly activeRelayCollected = new Uint8Array(SLOT_MAX_RELAYS);
+  private readonly activeRelayVisual = new Float32Array(SLOT_MAX_RELAYS);
+  private readonly activeOrbActive = new Uint8Array(SLOT_MAX_RELAYS);
+  private readonly activeOrbIsFinal = new Uint8Array(SLOT_MAX_RELAYS);
+  private readonly activeOrbProgress = new Float32Array(SLOT_MAX_RELAYS);
+  private readonly activeOrbDuration = new Float32Array(SLOT_MAX_RELAYS);
+  private readonly activeOrbStartX = new Float32Array(SLOT_MAX_RELAYS);
+  private readonly activeOrbStartZ = new Float32Array(SLOT_MAX_RELAYS);
+  private readonly activeOrbCtrlX = new Float32Array(SLOT_MAX_RELAYS);
+  private readonly activeOrbCtrlZ = new Float32Array(SLOT_MAX_RELAYS);
+  private readonly activeOrbEndX = new Float32Array(SLOT_MAX_RELAYS);
+  private readonly activeOrbEndZ = new Float32Array(SLOT_MAX_RELAYS);
+  private readonly activeOrbPosDirScratch = new Float32Array(SLOT_MAX_RELAYS * 4);
+  private readonly activeOrbStateScratch = new Float32Array(SLOT_MAX_RELAYS * 4);
+  private readonly activeFragileTimer = new Float32Array(SLOT_MAX_FRAGILE);
+  private readonly activeFragilePhase = new Uint8Array(SLOT_MAX_FRAGILE);
+  private readonly activeFragileCollapsed = new Uint8Array(SLOT_MAX_FRAGILE);
+  private readonly activeFragileVisual = new Float32Array(SLOT_MAX_FRAGILE * 2);
+  private readonly activeBumperHits = new Float32Array(SLOT_MAX_BUMPERS);
+  private activePortalUnlocked = true;
+  private activePortalUnlockAnim = 1;
+  private activeRelaysCollectedCount = 0;
+  private readonly relayGuideScratch: RelayGuideTarget[] = Array.from({ length: 4 }, () => ({
+    x: 0,
+    z: 0,
+    active: false,
+  }));
 
   private statsFrames = 0;
   private statsElapsedMs = 0;
@@ -128,6 +171,7 @@ export class MazeEngine {
     this.isMobile = options.isMobile;
     this.isReady = options.initialReady;
     this.onNavigate = options.onNavigate;
+    this.onKeyProgress = options.onKeyProgress;
     this.activeDescriptor = options.initialDescriptor;
 
     const width = Math.max(1, window.innerWidth);
@@ -292,6 +336,10 @@ export class MazeEngine {
     this.nextSlot.clearTrail();
     this.activeSlot.clearBlackHole();
     this.nextSlot.clearBlackHole();
+    this.activeSlot.clearRelayOrbs();
+    this.nextSlot.clearRelayOrbs();
+    this.activeSlot.clearKeyPickupPulse();
+    this.nextSlot.clearKeyPickupPulse();
     this.activeSlot.setOpacityAndReveal(1.0, false);
     this.nextSlot.setOpacityAndReveal(1.0, false);
     this.nextSlot.hide();
@@ -302,6 +350,106 @@ export class MazeEngine {
     markDuration('engine.startupWarmup', compileMs);
   }
 
+  private evaluateTrapStates(
+    compiled: CompiledMaze,
+    statesOut: Float32Array,
+    progressOut?: Float32Array,
+    openOut?: Uint8Array,
+  ): void {
+    const count = Math.min(compiled.traps.length, SLOT_MAX_TRAPS);
+    for (let i = 0; i < count; i++) {
+      const trap = compiled.traps[i];
+      const localT =
+        trap.phase > 0
+          ? this.elapsedTime + TRAP_CYCLE_S + trap.phase * TRAP_CYCLE_S
+          : this.elapsedTime;
+      const progress = computeTrapDoorProgress(localT);
+      const warning = computeTrapWarning(localT);
+      const pulse = computeTrapRingPulse(localT);
+      const angle = computeTrapRingAngle(localT);
+      if (progressOut && openOut) {
+        progressOut[i] = progress;
+        openOut[i] = updateTrapPhysicsOpen(progress, openOut[i] !== 0) ? 1 : 0;
+      }
+      const base = i * 4;
+      statesOut[base] = progress;
+      statesOut[base + 1] = warning;
+      statesOut[base + 2] = pulse;
+      statesOut[base + 3] = angle;
+    }
+  }
+
+  private findNextPortal(compiled: CompiledMaze) {
+    return (
+      compiled.portals.find((p) => p.destination === 'endless') ??
+      compiled.portals.find((p) => p.locked) ??
+      null
+    );
+  }
+
+  private uploadRelayStates(compiled: CompiledMaze): void {
+    const relayCount = Math.min(compiled.relays.length, SLOT_MAX_RELAYS);
+    for (let i = 0; i < 4; i++) {
+      const target = this.relayGuideScratch[i];
+      if (i < relayCount) {
+        target.x = compiled.relays[i].x;
+        target.z = compiled.relays[i].z;
+        target.active = this.activeRelayCollected[i] === 0;
+      } else {
+        target.x = 0;
+        target.z = 0;
+        target.active = false;
+      }
+    }
+    const nextPortal = this.findNextPortal(compiled);
+    this.activeSlot.updateRelayStates(
+      relayCount,
+      this.activeRelayVisual,
+      this.relayGuideScratch,
+      nextPortal ? nextPortal.x : 0,
+      nextPortal ? nextPortal.z : 0,
+      nextPortal !== null,
+      this.activePortalUnlocked,
+      this.activeRelaysCollectedCount,
+      relayCount,
+      this.activePortalUnlockAnim,
+    );
+  }
+
+  private resetActiveMechanics(compiled: CompiledMaze): void {
+    this.activeTrapOpen.fill(0);
+    this.activeTrapProgress.fill(0);
+    this.activeRelayCollected.fill(0);
+    this.activeRelayVisual.fill(0);
+    this.activeOrbActive.fill(0);
+    this.activeOrbIsFinal.fill(0);
+    this.activeOrbProgress.fill(0);
+    this.activeFragileTimer.fill(0);
+    this.activeFragilePhase.fill(0);
+    this.activeFragileCollapsed.fill(0);
+    this.activeFragileVisual.fill(0);
+    this.activeBumperHits.fill(0);
+    this.activeRelaysCollectedCount = 0;
+    this.activeSlot.clearRelayOrbs();
+    this.activeSlot.clearKeyPickupPulse();
+
+    const hasLockedPortal = compiled.portals.some((p) => p.locked);
+    this.activePortalUnlocked = compiled.relays.length === 0 || !hasLockedPortal;
+    this.activePortalUnlockAnim = this.activePortalUnlocked ? 1 : 0;
+
+    this.evaluateTrapStates(
+      compiled,
+      this.activeTrapStates,
+      this.activeTrapProgress,
+      this.activeTrapOpen,
+    );
+    this.activeSlot.updateTrapStates(compiled.traps.length, this.activeTrapStates);
+    this.uploadRelayStates(compiled);
+    this.activeSlot.updateFragileStates(compiled.fragiles.length, this.activeFragileVisual);
+    this.activeSlot.updateBumperHits(compiled.bumpers.length, this.activeBumperHits);
+    this.onKeyProgress?.(0, Math.min(compiled.relays.length, SLOT_MAX_RELAYS), false);
+  }
+
   private mountInitialMaze(descriptor: MazeDescriptor): void {
     this.activeDescriptor = descriptor;
     this.activeSlot.loadMaze(descriptor.compiled);
@@ -310,6 +458,7 @@ export class MazeEngine {
     this.activeSlot.setOpacityAndReveal(1.0, false);
     this.activeSlot.setCastsStaticShadows(true);
     this.activeSlot.group.add(this.ballMesh);
+    this.resetActiveMechanics(descriptor.compiled);
 
     const [sx, sy, sz] = descriptor.startPosition;
     this.physics.resetAt(sx, sy, sz);
@@ -321,6 +470,8 @@ export class MazeEngine {
     this.nextSlot.clearTrail();
     this.activeSlot.clearBlackHole();
     this.nextSlot.clearBlackHole();
+    this.nextSlot.clearRelayOrbs();
+    this.nextSlot.clearKeyPickupPulse();
     const readyFactor = this.isReady ? 1.0 : 0.0;
     this.activeSlot.setBallKinematics(sx, sz, readyFactor, readyFactor);
     this.nextSlot.setBallKinematics(0, 0, 0, 0);
@@ -396,6 +547,8 @@ export class MazeEngine {
     this.nextRevealCenterZ = destination.compiled.startZ;
 
     this.nextSlot.loadMaze(destination.compiled);
+    this.evaluateTrapStates(destination.compiled, this.nextTrapStates);
+    this.nextSlot.updateTrapStates(destination.compiled.traps.length, this.nextTrapStates);
     this.nextSlot.group.position.set(offsetX, -DROP_DISTANCE, offsetZ);
     this.nextSlot.group.rotation.copy(this.activeSlot.group.rotation);
     this.nextSlot.clearImpact();
@@ -485,6 +638,8 @@ export class MazeEngine {
     this.fallStartY = entryY;
 
     this.nextSlot.loadMaze(destination.compiled);
+    this.evaluateTrapStates(destination.compiled, this.nextTrapStates);
+    this.nextSlot.updateTrapStates(destination.compiled.traps.length, this.nextTrapStates);
     this.nextSlot.group.position.set(offsetX, -DROP_DISTANCE, offsetZ);
     this.nextSlot.group.rotation.copy(this.activeSlot.group.rotation);
     this.nextSlot.setOpacityAndReveal(
@@ -531,12 +686,17 @@ export class MazeEngine {
     oldSlot.clearImpact();
     oldSlot.clearTrail();
     oldSlot.clearBlackHole();
+    oldSlot.clearRelayOrbs();
+    oldSlot.clearKeyPickupPulse();
     newActiveSlot.clearTrail();
     newActiveSlot.clearBlackHole();
+    newActiveSlot.clearRelayOrbs();
+    newActiveSlot.clearKeyPickupPulse();
     newActiveSlot.triggerImpact(this.physics.x, this.physics.z, 1.0);
 
     this.activeDescriptor = this.nextDescriptor;
     this.nextDescriptor = null;
+    this.resetActiveMechanics(this.activeDescriptor.compiled);
     this.transitionPhase = 'idle';
     this.fallStartY = null;
     this.blackHoleElapsed = 0;
@@ -562,29 +722,26 @@ export class MazeEngine {
 
     this.elapsedTime += dt;
 
-    const trapProgress = computeTrapDoorProgress(this.elapsedTime);
-    this.trapPhysicsOpen = updateTrapPhysicsOpen(trapProgress, this.trapPhysicsOpen);
-    const trapPulse = computeTrapRingPulse(this.elapsedTime);
-    const trapWarning = computeTrapWarning(this.elapsedTime);
-    const trapAngle = computeTrapRingAngle(this.elapsedTime);
-
-    this.activeSlot.setAnimationUniforms(
-      trapProgress,
-      trapPulse,
-      trapWarning,
-      trapAngle,
-      this.elapsedTime,
+    const activeCompiled = this.activeDescriptor.compiled;
+    this.evaluateTrapStates(
+      activeCompiled,
+      this.activeTrapStates,
+      this.activeTrapProgress,
+      this.activeTrapOpen,
     );
+    this.activeSlot.setTimeUniform(this.elapsedTime);
+    this.activeSlot.updateTrapStates(activeCompiled.traps.length, this.activeTrapStates);
     this.activeSlot.stepImpact(dt);
+    this.activeSlot.stepKeyPickupPulse(dt);
     if (this.nextDescriptor) {
-      this.nextSlot.setAnimationUniforms(
-        trapProgress,
-        trapPulse,
-        trapWarning,
-        trapAngle,
-        this.elapsedTime,
+      this.evaluateTrapStates(this.nextDescriptor.compiled, this.nextTrapStates);
+      this.nextSlot.setTimeUniform(this.elapsedTime);
+      this.nextSlot.updateTrapStates(
+        this.nextDescriptor.compiled.traps.length,
+        this.nextTrapStates,
       );
       this.nextSlot.stepImpact(dt);
+      this.nextSlot.stepKeyPickupPulse(dt);
     }
 
     let bhRadius = 0;
@@ -617,15 +774,20 @@ export class MazeEngine {
 
     const physStart = performance.now();
     const stepRes = this.physics.step(dt, {
-      maze: this.activeDescriptor.compiled,
+      maze: activeCompiled,
       phase: this.transitionPhase,
       controlsEnabled,
       isMobile: this.isMobile,
       targetGravityX: this.inputSample.gx,
       targetGravityY: this.inputSample.gy,
       targetGravityZ: this.inputSample.gz,
-      trapProgress,
-      trapPhysicsOpen: this.trapPhysicsOpen,
+      trapProgress: this.activeTrapProgress[0] ?? 0,
+      trapPhysicsOpen: (this.activeTrapOpen[0] ?? 0) !== 0,
+      trapProgressByIndex: this.activeTrapProgress,
+      trapOpenByIndex: this.activeTrapOpen,
+      portalUnlocked: this.activePortalUnlocked,
+      fragileCollapsedByIndex: this.activeFragileCollapsed,
+      relayCollectedByIndex: this.activeRelayCollected,
       transitionTargetX: this.transitionTargetX,
       transitionTargetZ: this.transitionTargetZ,
       blackHoleX: this.blackHoleX,
@@ -666,8 +828,76 @@ export class MazeEngine {
       }
     }
 
+    let hadBumperHit = false;
+    if (this.transitionPhase === 'idle') {
+      const relayIdx = this.physics.lastRelayActivatedIndex;
+      const relayCount = Math.min(activeCompiled.relays.length, SLOT_MAX_RELAYS);
+      if (relayIdx >= 0 && relayIdx < relayCount && this.activeRelayCollected[relayIdx] === 0) {
+        this.activeRelayCollected[relayIdx] = 1;
+        this.activeRelaysCollectedCount++;
+        const relay = activeCompiled.relays[relayIdx];
+        const isFinal = this.activeRelaysCollectedCount >= relayCount;
+        if (isFinal) {
+          this.activePortalUnlocked = true;
+        }
+        this.activeSlot.triggerKeyPickupPulse(isFinal);
+        this.activeSlot.triggerImpact(
+          relay.x,
+          relay.z,
+          isFinal ? 1.0 : 0.86,
+          isFinal ? '#00ff88' : '#ffbe2e',
+        );
+
+        const nextPortal = this.findNextPortal(activeCompiled);
+        if (nextPortal) {
+          const dx = nextPortal.x - relay.x;
+          const dz = nextPortal.z - relay.z;
+          const dist = Math.hypot(dx, dz);
+          const safeDist = Math.max(0.001, dist);
+          const side = relayIdx % 2 === 0 ? 1 : -1;
+          const curveOffset = Math.min(2.2, Math.max(0.75, dist * 0.22)) * side;
+          this.activeOrbActive[relayIdx] = 1;
+          this.activeOrbIsFinal[relayIdx] = isFinal ? 1 : 0;
+          this.activeOrbProgress[relayIdx] = 0;
+          this.activeOrbDuration[relayIdx] = Math.min(0.95, Math.max(0.52, dist * 0.055));
+          this.activeOrbStartX[relayIdx] = relay.x;
+          this.activeOrbStartZ[relayIdx] = relay.z;
+          this.activeOrbCtrlX[relayIdx] =
+            (relay.x + nextPortal.x) * 0.5 + (-dz / safeDist) * curveOffset;
+          this.activeOrbCtrlZ[relayIdx] =
+            (relay.z + nextPortal.z) * 0.5 + (dx / safeDist) * curveOffset;
+          this.activeOrbEndX[relayIdx] = nextPortal.x;
+          this.activeOrbEndZ[relayIdx] = nextPortal.z;
+        }
+
+        this.onKeyProgress?.(this.activeRelaysCollectedCount, relayCount, true);
+      }
+
+      const bumperIdx = this.physics.lastBumperHitIndex;
+      if (bumperIdx >= 0 && bumperIdx < SLOT_MAX_BUMPERS) {
+        this.activeBumperHits[bumperIdx] = 1;
+        this.activeSlot.triggerImpact(
+          this.physics.lastBumperHitX,
+          this.physics.lastBumperHitZ,
+          0.88,
+          '#ff3bd4',
+        );
+        hadBumperHit = true;
+      }
+
+      const fragileIdx = this.physics.lastFragileTouchedIndex;
+      if (
+        fragileIdx >= 0 &&
+        fragileIdx < SLOT_MAX_FRAGILE &&
+        this.activeFragilePhase[fragileIdx] === 0
+      ) {
+        this.activeFragilePhase[fragileIdx] = 1;
+        this.activeFragileTimer[fragileIdx] = 0;
+      }
+    }
+
     const hadWallImpact = this.transitionPhase === 'idle' && this.physics.lastImpactSpeed > 0.8;
-    if (this.transitionPhase === 'idle' && this.physics.lastImpactSpeed > 2.1) {
+    if (this.transitionPhase === 'idle' && this.physics.lastImpactSpeed > 2.1 && !hadBumperHit) {
       const impactStrength = Math.max(
         0.12,
         Math.min(0.85, (this.physics.lastImpactSpeed - 2.0) / 8.5),
@@ -678,6 +908,121 @@ export class MazeEngine {
         impactStrength,
       );
     }
+
+    // Advance relay visual progression linearly, portal unlock fade, homing comets, fragile tiles, and bumper hit flashes
+    const activeRelays = Math.min(activeCompiled.relays.length, SLOT_MAX_RELAYS);
+    let orbDrawCount = 0;
+    for (let i = 0; i < activeRelays; i++) {
+      if (this.activeRelayCollected[i] !== 0 && this.activeRelayVisual[i] < 1) {
+        this.activeRelayVisual[i] = Math.min(
+          1,
+          this.activeRelayVisual[i] + dt / RELAY_COLLECT_ANIM_SECONDS,
+        );
+      }
+      if (this.activeOrbActive[i] !== 0) {
+        const nextP = Math.min(1, this.activeOrbProgress[i] + dt / this.activeOrbDuration[i]);
+        this.activeOrbProgress[i] = nextP;
+        const endX = this.activeOrbEndX[i];
+        const endZ = this.activeOrbEndZ[i];
+        const isFinal = this.activeOrbIsFinal[i] !== 0;
+        if (nextP >= 1) {
+          this.activeOrbActive[i] = 0;
+          this.activeSlot.triggerImpact(
+            endX,
+            endZ,
+            isFinal ? 1.0 : 0.72,
+            isFinal ? '#00ff88' : '#ffbe2e',
+          );
+        } else {
+          const u =
+            nextP < 0.5 ? 2 * nextP * nextP : 1 - Math.pow(-2 * nextP + 2, 2) * 0.5;
+          const inv = 1 - u;
+          const sx = this.activeOrbStartX[i];
+          const sz = this.activeOrbStartZ[i];
+          const cx = this.activeOrbCtrlX[i];
+          const cz = this.activeOrbCtrlZ[i];
+          const x = inv * inv * sx + 2 * inv * u * cx + u * u * endX;
+          const z = inv * inv * sz + 2 * inv * u * cz + u * u * endZ;
+          const tx = 2 * inv * (cx - sx) + 2 * u * (endX - cx);
+          const tz = 2 * inv * (cz - sz) + 2 * u * (endZ - cz);
+          const tLen = Math.hypot(tx, tz) || 1;
+          const base = orbDrawCount * 4;
+          this.activeOrbPosDirScratch[base] = x;
+          this.activeOrbPosDirScratch[base + 1] = z;
+          this.activeOrbPosDirScratch[base + 2] = tx / tLen;
+          this.activeOrbPosDirScratch[base + 3] = tz / tLen;
+          this.activeOrbStateScratch[base] = nextP;
+          this.activeOrbStateScratch[base + 1] = 0.42 + Math.sin(nextP * Math.PI) * 1.18;
+          this.activeOrbStateScratch[base + 2] = isFinal ? 1 : 0;
+          this.activeOrbStateScratch[base + 3] = 1;
+          orbDrawCount++;
+        }
+      }
+    }
+    this.activeSlot.updateRelayOrbs(
+      orbDrawCount,
+      this.activeOrbPosDirScratch,
+      this.activeOrbStateScratch,
+    );
+    if (this.activePortalUnlocked && this.activePortalUnlockAnim < 1) {
+      this.activePortalUnlockAnim = Math.min(1, this.activePortalUnlockAnim + dt / 0.55);
+    }
+    this.uploadRelayStates(activeCompiled);
+
+    const activeFragiles = Math.min(activeCompiled.fragiles.length, SLOT_MAX_FRAGILE);
+    for (let i = 0; i < activeFragiles; i++) {
+      const phase = this.activeFragilePhase[i];
+      const base = i * 2;
+      if (phase === 1) {
+        const timer = this.activeFragileTimer[i] + dt;
+        this.activeFragileTimer[i] = timer;
+        if (timer >= FRAGILE_COLLAPSE_SECONDS) {
+          this.activeFragilePhase[i] = 2;
+          this.activeFragileTimer[i] = 0;
+          this.activeFragileCollapsed[i] = 1;
+          this.activeFragileVisual[base] = 1;
+          this.activeFragileVisual[base + 1] = 0.05;
+          const frag = activeCompiled.fragiles[i];
+          this.activeSlot.triggerImpact(frag.x, frag.z, 0.55, '#ff8822');
+        } else {
+          this.activeFragileVisual[base] = Math.min(1, timer / FRAGILE_COLLAPSE_SECONDS);
+          this.activeFragileVisual[base + 1] = 0;
+        }
+      } else if (phase === 2) {
+        const timer = this.activeFragileTimer[i] + dt;
+        this.activeFragileTimer[i] = timer;
+        if (timer >= FRAGILE_RESPAWN_SECONDS) {
+          this.activeFragilePhase[i] = 3;
+          this.activeFragileTimer[i] = 0;
+          this.activeFragileCollapsed[i] = 0;
+        } else {
+          this.activeFragileVisual[base] = 1;
+          this.activeFragileVisual[base + 1] = Math.min(1, timer / 0.22);
+        }
+      } else if (phase === 3) {
+        const timer = this.activeFragileTimer[i] + dt;
+        this.activeFragileTimer[i] = timer;
+        if (timer >= FRAGILE_REGEN_SECONDS) {
+          this.activeFragilePhase[i] = 0;
+          this.activeFragileTimer[i] = 0;
+          this.activeFragileVisual[base] = 0;
+          this.activeFragileVisual[base + 1] = 0;
+        } else {
+          const rem = 1 - timer / FRAGILE_REGEN_SECONDS;
+          this.activeFragileVisual[base] = rem;
+          this.activeFragileVisual[base + 1] = rem;
+        }
+      }
+    }
+    this.activeSlot.updateFragileStates(activeFragiles, this.activeFragileVisual);
+
+    const activeBumpers = Math.min(activeCompiled.bumpers.length, SLOT_MAX_BUMPERS);
+    for (let i = 0; i < activeBumpers; i++) {
+      if (this.activeBumperHits[i] > 0) {
+        this.activeBumperHits[i] = Math.max(0, this.activeBumperHits[i] - dt / 0.3);
+      }
+    }
+    this.activeSlot.updateBumperHits(activeBumpers, this.activeBumperHits);
 
     if (stepRes.enteredHandoff && this.transitionPhase === 'falling') {
       this.transitionPhase = 'handoff';
@@ -787,7 +1132,7 @@ export class MazeEngine {
       this.interpPos.z,
       ballSpeed,
       activeHeightFade,
-      hadWallImpact,
+      hadWallImpact || hadBumperHit,
     );
     if (this.nextDescriptor && isDropping) {
       const distToNextBoard = this.interpPos.y - this.transitionTargetY;

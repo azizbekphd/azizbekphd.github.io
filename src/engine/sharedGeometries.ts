@@ -59,6 +59,75 @@ function createBlackHoleFunnelGeometry(
   return new THREE.LatheGeometry(points, segments);
 }
 
+function createFragilePitGeometry(depth = 1.35): THREE.LatheGeometry {
+  // 4-segment lathe rotated 45 deg produces a square shaft with inward-facing walls
+  const outerR = 0.50 * Math.SQRT2;
+  const innerR = 0.475 * Math.SQRT2;
+  const points = [
+    new THREE.Vector2(outerR, 0.0),
+    new THREE.Vector2(innerR, 0.0),
+    new THREE.Vector2(innerR, -depth),
+    new THREE.Vector2(0.0, -depth),
+  ];
+  const geo = new THREE.LatheGeometry(points, 4);
+  geo.rotateY(Math.PI / 4);
+  return geo;
+}
+
+function createBumperBodyGeometry(segments = 32): THREE.LatheGeometry {
+  // Bottom-to-top-to-center order yields outward side normals and upward cap normal
+  const points = [
+    new THREE.Vector2(0.275, 0.0),
+    new THREE.Vector2(0.265, 0.04),
+    new THREE.Vector2(0.256, 0.09),
+    new THREE.Vector2(0.262, 0.19),
+    new THREE.Vector2(0.262, 0.39),
+    new THREE.Vector2(0.242, 0.44),
+    new THREE.Vector2(0.200, 0.47),
+    new THREE.Vector2(0.0, 0.47),
+  ];
+  return new THREE.LatheGeometry(points, segments);
+}
+
+export function createRelayKeyGeometry(): THREE.ExtrudeGeometry {
+  const cx = -0.17;
+  const bowR = 0.165;
+  const holeR = 0.08;
+  const shaftH = 0.036;
+  const alpha = Math.asin(shaftH / bowR);
+  const joinX = cx + bowR * Math.cos(alpha);
+
+  const shape = new THREE.Shape();
+  shape.moveTo(joinX, shaftH);
+  shape.absarc(cx, 0, bowR, alpha, Math.PI * 2 - alpha, false);
+  shape.lineTo(0.105, -shaftH);
+  shape.lineTo(0.105, -0.125);
+  shape.lineTo(0.175, -0.125);
+  shape.lineTo(0.175, -shaftH);
+  shape.lineTo(0.235, -shaftH);
+  shape.lineTo(0.235, -0.165);
+  shape.lineTo(0.315, -0.165);
+  shape.lineTo(0.315, shaftH);
+  shape.closePath();
+
+  const hole = new THREE.Path();
+  hole.absarc(cx, 0, holeR, 0, Math.PI * 2, true);
+  shape.holes.push(hole);
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.052,
+    bevelEnabled: true,
+    bevelThickness: 0.016,
+    bevelSize: 0.01,
+    bevelSegments: 2,
+    curveSegments: 24,
+  });
+  geo.rotateX(-Math.PI / 2);
+  geo.center();
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export class SharedGeometries {
   readonly wallBox: THREE.BoxGeometry;
   readonly floorPlane: THREE.PlaneGeometry;
@@ -66,11 +135,19 @@ export class SharedGeometries {
   readonly portalBevel: THREE.LatheGeometry;
   readonly portalPit: THREE.LatheGeometry;
   readonly portalRing: THREE.RingGeometry;
+  readonly portalShield: THREE.CircleGeometry;
   readonly trapFloor: THREE.ShapeGeometry;
   readonly trapBevel: THREE.LatheGeometry;
   readonly trapPit: THREE.LatheGeometry;
   readonly trapDoor: THREE.CylinderGeometry;
   readonly trapRing: THREE.RingGeometry;
+  readonly relayPad: THREE.PlaneGeometry;
+  readonly relayKey: THREE.ExtrudeGeometry;
+  readonly relayOrbPlane: THREE.PlaneGeometry;
+  readonly fragilePit: THREE.LatheGeometry;
+  readonly fragilePlate: THREE.BoxGeometry;
+  readonly boostPad: THREE.PlaneGeometry;
+  readonly bumperBody: THREE.LatheGeometry;
   readonly blackHolePit: THREE.LatheGeometry;
   readonly blackHoleRing: THREE.PlaneGeometry;
   readonly labelPlane: THREE.PlaneGeometry;
@@ -99,6 +176,9 @@ export class SharedGeometries {
     this.portalRing = new THREE.RingGeometry(0.388, 0.478, 36);
     this.portalRing.rotateX(-Math.PI / 2);
 
+    this.portalShield = new THREE.CircleGeometry(0.44, 36);
+    this.portalShield.rotateX(-Math.PI / 2);
+
     this.trapFloor = new THREE.ShapeGeometry(createCutoutSquareShape(TRAP_HOLE_RADIUS), 32);
     this.trapFloor.rotateX(-Math.PI / 2);
 
@@ -118,6 +198,23 @@ export class SharedGeometries {
     this.trapRing = new THREE.RingGeometry(0.432, 0.494, 36);
     this.trapRing.rotateX(-Math.PI / 2);
 
+    this.relayPad = new THREE.PlaneGeometry(0.92, 0.92);
+    this.relayPad.rotateX(-Math.PI / 2);
+
+    this.relayKey = createRelayKeyGeometry();
+
+    this.relayOrbPlane = new THREE.PlaneGeometry(2.6, 0.95);
+    this.relayOrbPlane.rotateX(-Math.PI / 2);
+
+    this.fragilePit = createFragilePitGeometry(1.35);
+
+    this.fragilePlate = new THREE.BoxGeometry(0.95, 0.04, 0.95);
+
+    this.boostPad = new THREE.PlaneGeometry(0.92, 0.92);
+    this.boostPad.rotateX(-Math.PI / 2);
+
+    this.bumperBody = createBumperBodyGeometry(32);
+
     this.blackHolePit = createBlackHoleFunnelGeometry(1.0, 2.6, 48);
 
     this.blackHoleRing = new THREE.PlaneGeometry(3.6, 3.6);
@@ -136,11 +233,19 @@ export class SharedGeometries {
     this.portalBevel.dispose();
     this.portalPit.dispose();
     this.portalRing.dispose();
+    this.portalShield.dispose();
     this.trapFloor.dispose();
     this.trapBevel.dispose();
     this.trapPit.dispose();
     this.trapDoor.dispose();
     this.trapRing.dispose();
+    this.relayPad.dispose();
+    this.relayKey.dispose();
+    this.relayOrbPlane.dispose();
+    this.fragilePit.dispose();
+    this.fragilePlate.dispose();
+    this.boostPad.dispose();
+    this.bumperBody.dispose();
     this.blackHolePit.dispose();
     this.blackHoleRing.dispose();
     this.labelPlane.dispose();

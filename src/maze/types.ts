@@ -1,17 +1,48 @@
 import type { CompiledMaze } from './compiledMaze';
 
-export type TileType = 'wall' | 'floor' | 'portal' | 'trap' | 'start' | 'void';
+export type TileType =
+  | 'wall'
+  | 'floor'
+  | 'portal'
+  | 'trap'
+  | 'start'
+  | 'void'
+  | 'relay'
+  | 'fragile'
+  | 'boost'
+  | 'bumper';
 
 export interface PortalTile {
   type: 'portal';
   destination: string;
   label?: string;
   color?: string;
+  locked?: boolean;
 }
 
 export interface TrapTile {
   type: 'trap';
+  phase?: number;
   [key: string]: unknown;
+}
+
+export interface RelayTile {
+  type: 'relay';
+  color?: string;
+}
+
+export interface FragileTile {
+  type: 'fragile';
+}
+
+export interface BoostTile {
+  type: 'boost';
+  dirX: number;
+  dirZ: number;
+}
+
+export interface BumperTile {
+  type: 'bumper';
 }
 
 export interface StartTile {
@@ -22,6 +53,10 @@ export type Tile =
   | number
   | PortalTile
   | TrapTile
+  | RelayTile
+  | FragileTile
+  | BoostTile
+  | BumperTile
   | StartTile
   | { type: string; [key: string]: unknown };
 
@@ -46,8 +81,14 @@ export function getTileType(tile: Tile): string {
         return 'wall';
       case 6:
         return 'trap';
+      case 7:
+        return 'relay';
+      case 8:
+        return 'fragile';
       case 9:
         return 'start';
+      case 10:
+        return 'bumper';
       default:
         return 'unknown';
     }
@@ -61,7 +102,16 @@ export function isWall(tile: Tile): boolean {
 
 export function isFloor(tile: Tile): boolean {
   const type = getTileType(tile);
-  return type === 'floor' || type === 'start' || type === 'portal' || type === 'trap';
+  return (
+    type === 'floor' ||
+    type === 'start' ||
+    type === 'portal' ||
+    type === 'trap' ||
+    type === 'relay' ||
+    type === 'fragile' ||
+    type === 'boost' ||
+    type === 'bumper'
+  );
 }
 
 export function isStart(tile: Tile): boolean {

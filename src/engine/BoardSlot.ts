@@ -2,8 +2,13 @@ import * as THREE from 'three';
 import type { CompiledMaze } from '../maze/compiledMaze';
 import {
   BLACK_HOLE_MAX_RADIUS,
+  KEY_PICKUP_PULSE_SECONDS,
+  SLOT_MAX_BOOSTS,
+  SLOT_MAX_BUMPERS,
   SLOT_MAX_FLOORS,
+  SLOT_MAX_FRAGILE,
   SLOT_MAX_PORTALS,
+  SLOT_MAX_RELAYS,
   SLOT_MAX_TRAPS,
   SLOT_MAX_WALLS,
 } from './constants';
@@ -84,6 +89,12 @@ function impactDuration(strength: number): number {
   return 0.22 + 0.3 * strength;
 }
 
+export interface RelayGuideTarget {
+  x: number;
+  z: number;
+  active: boolean;
+}
+
 export class BoardSlot {
   readonly group = new THREE.Group();
   readonly uniforms: SlotRevealUniforms;
@@ -95,11 +106,19 @@ export class BoardSlot {
   readonly portalBevelMesh: THREE.InstancedMesh;
   readonly portalPitMesh: THREE.InstancedMesh;
   readonly portalRingMesh: THREE.InstancedMesh;
+  readonly portalShieldMesh: THREE.Mesh;
   readonly trapFloorMesh: THREE.InstancedMesh;
   readonly trapBevelMesh: THREE.InstancedMesh;
   readonly trapPitMesh: THREE.InstancedMesh;
   readonly trapDoorMesh: THREE.InstancedMesh;
   readonly trapRingMesh: THREE.InstancedMesh;
+  readonly relayPadMesh: THREE.InstancedMesh;
+  readonly relayKeyMesh: THREE.InstancedMesh;
+  readonly relayOrbMesh: THREE.InstancedMesh;
+  readonly fragilePitMesh: THREE.InstancedMesh;
+  readonly fragilePlateMesh: THREE.InstancedMesh;
+  readonly boostPadMesh: THREE.InstancedMesh;
+  readonly bumperMesh: THREE.InstancedMesh;
   readonly blackHolePitMesh: THREE.Mesh;
   readonly blackHoleRingMesh: THREE.Mesh;
   readonly labelMeshes: THREE.Mesh[] = [];
@@ -117,9 +136,37 @@ export class BoardSlot {
   private readonly trapWallMasks = new Float32Array(SLOT_MAX_TRAPS);
   private readonly trapWallMaskAttr: THREE.InstancedBufferAttribute;
 
+  private readonly trapPitGeo: THREE.BufferGeometry;
   private readonly trapDoorGeo: THREE.BufferGeometry;
+  private readonly trapRingGeo: THREE.BufferGeometry;
   private readonly trapSlideDirs = new Float32Array(SLOT_MAX_TRAPS * 2);
   private readonly trapSlideAttr: THREE.InstancedBufferAttribute;
+  private readonly trapStates = new Float32Array(SLOT_MAX_TRAPS * 4);
+  private readonly trapStateAttr: THREE.InstancedBufferAttribute;
+
+  private readonly relayPadGeo: THREE.BufferGeometry;
+  private readonly relayKeyGeo: THREE.BufferGeometry;
+  private readonly relayStates = new Float32Array(SLOT_MAX_RELAYS);
+  private readonly relayStateAttr: THREE.InstancedBufferAttribute;
+
+  private readonly relayOrbGeo: THREE.BufferGeometry;
+  private readonly orbPosDirs = new Float32Array(SLOT_MAX_RELAYS * 4);
+  private readonly orbPosDirAttr: THREE.InstancedBufferAttribute;
+  private readonly orbStates = new Float32Array(SLOT_MAX_RELAYS * 4);
+  private readonly orbStateAttr: THREE.InstancedBufferAttribute;
+
+  private readonly fragilePlateGeo: THREE.BufferGeometry;
+  private readonly fragileStates = new Float32Array(SLOT_MAX_FRAGILE * 2);
+  private readonly fragileStateAttr: THREE.InstancedBufferAttribute;
+
+  private readonly boostPadGeo: THREE.BufferGeometry;
+  private readonly boostDirs = new Float32Array(SLOT_MAX_BOOSTS * 2);
+  private readonly boostDirAttr: THREE.InstancedBufferAttribute;
+
+  private readonly bumperGeo: THREE.BufferGeometry;
+  private readonly bumperHits = new Float32Array(SLOT_MAX_BUMPERS);
+  private readonly bumperHitAttr: THREE.InstancedBufferAttribute;
+
   private readonly trail: TrailBuffer;
 
   private isTransparentMode = false;
@@ -194,6 +241,14 @@ export class BoardSlot {
       this.portalRingMesh.setColorAt(i, _tempColor.set('#ffffff'));
     }
 
+    this.portalShieldMesh = new THREE.Mesh(
+      geometries.portalShield,
+      this.materials.portalShieldMat,
+    );
+    this.portalShieldMesh.frustumCulled = false;
+    this.portalShieldMesh.renderOrder = 1;
+    this.portalShieldMesh.visible = false;
+
     [this.trapFloorGeo, this.trapWallMaskAttr] = attachWallMaskAttribute(
       geometries.trapFloor,
       this.trapWallMasks,
@@ -214,26 +269,119 @@ export class BoardSlot {
     this.trapBevelMesh.receiveShadow = true;
     initIdentityMatrices(this.trapBevelMesh, SLOT_MAX_TRAPS);
 
+    this.trapStateAttr = new THREE.InstancedBufferAttribute(this.trapStates, 4);
+    this.trapStateAttr.setUsage(THREE.DynamicDrawUsage);
+
+    // Clone lightweight geometry wrappers so Slot A & Slot B own independent trap buffers
+    this.trapPitGeo = geometries.trapPit.clone();
+    this.trapPitGeo.setAttribute('aTrapState', this.trapStateAttr);
     this.trapPitMesh = new THREE.InstancedMesh(
-      geometries.trapPit,
+      this.trapPitGeo,
       this.materials.trapPitMat,
       SLOT_MAX_TRAPS,
     );
     this.trapPitMesh.receiveShadow = false;
     initIdentityMatrices(this.trapPitMesh, SLOT_MAX_TRAPS);
 
-    // Clone lightweight geometry wrapper so Slot A & Slot B have independent aSlideDir buffers
     this.trapDoorGeo = geometries.trapDoor.clone();
     this.trapSlideAttr = new THREE.InstancedBufferAttribute(this.trapSlideDirs, 2);
     this.trapSlideAttr.setUsage(THREE.DynamicDrawUsage);
     this.trapDoorGeo.setAttribute('aSlideDir', this.trapSlideAttr);
+    this.trapDoorGeo.setAttribute('aTrapState', this.trapStateAttr);
 
     this.trapDoorMesh = new THREE.InstancedMesh(this.trapDoorGeo, this.materials.trapDoorMat, SLOT_MAX_TRAPS);
     this.trapDoorMesh.receiveShadow = true;
     initIdentityMatrices(this.trapDoorMesh, SLOT_MAX_TRAPS);
 
-    this.trapRingMesh = new THREE.InstancedMesh(geometries.trapRing, this.materials.trapRingMat, SLOT_MAX_TRAPS);
+    this.trapRingGeo = geometries.trapRing.clone();
+    this.trapRingGeo.setAttribute('aTrapState', this.trapStateAttr);
+    this.trapRingMesh = new THREE.InstancedMesh(this.trapRingGeo, this.materials.trapRingMat, SLOT_MAX_TRAPS);
     initIdentityMatrices(this.trapRingMesh, SLOT_MAX_TRAPS);
+
+    this.relayStateAttr = new THREE.InstancedBufferAttribute(this.relayStates, 1);
+    this.relayStateAttr.setUsage(THREE.DynamicDrawUsage);
+    this.relayPadGeo = geometries.relayPad.clone();
+    this.relayPadGeo.setAttribute('aRelayState', this.relayStateAttr);
+    this.relayPadMesh = new THREE.InstancedMesh(
+      this.relayPadGeo,
+      this.materials.relayPadMat,
+      SLOT_MAX_RELAYS,
+    );
+    this.relayPadMesh.renderOrder = 1;
+    initIdentityMatrices(this.relayPadMesh, SLOT_MAX_RELAYS);
+
+    this.relayKeyGeo = geometries.relayKey.clone();
+    this.relayKeyGeo.setAttribute('aRelayState', this.relayStateAttr);
+    this.relayKeyMesh = new THREE.InstancedMesh(
+      this.relayKeyGeo,
+      this.materials.relayKeyMat,
+      SLOT_MAX_RELAYS,
+    );
+    this.relayKeyMesh.customDepthMaterial = this.materials.relayKeyDepthMat;
+    this.relayKeyMesh.castShadow = true;
+    initIdentityMatrices(this.relayKeyMesh, SLOT_MAX_RELAYS);
+
+    this.orbPosDirAttr = new THREE.InstancedBufferAttribute(this.orbPosDirs, 4);
+    this.orbPosDirAttr.setUsage(THREE.DynamicDrawUsage);
+    this.orbStateAttr = new THREE.InstancedBufferAttribute(this.orbStates, 4);
+    this.orbStateAttr.setUsage(THREE.DynamicDrawUsage);
+    this.relayOrbGeo = geometries.relayOrbPlane.clone();
+    this.relayOrbGeo.setAttribute('aOrbPosDir', this.orbPosDirAttr);
+    this.relayOrbGeo.setAttribute('aOrbState', this.orbStateAttr);
+    this.relayOrbMesh = new THREE.InstancedMesh(
+      this.relayOrbGeo,
+      this.materials.relayOrbMat,
+      SLOT_MAX_RELAYS,
+    );
+    this.relayOrbMesh.renderOrder = 3;
+    initIdentityMatrices(this.relayOrbMesh, SLOT_MAX_RELAYS);
+    this.relayOrbMesh.count = 0;
+    this.relayOrbMesh.visible = false;
+
+    this.fragilePitMesh = new THREE.InstancedMesh(
+      geometries.fragilePit,
+      this.materials.fragilePitMat,
+      SLOT_MAX_FRAGILE,
+    );
+    this.fragilePitMesh.receiveShadow = false;
+    initIdentityMatrices(this.fragilePitMesh, SLOT_MAX_FRAGILE);
+
+    this.fragileStateAttr = new THREE.InstancedBufferAttribute(this.fragileStates, 2);
+    this.fragileStateAttr.setUsage(THREE.DynamicDrawUsage);
+    this.fragilePlateGeo = geometries.fragilePlate.clone();
+    this.fragilePlateGeo.setAttribute('aFragileState', this.fragileStateAttr);
+    this.fragilePlateMesh = new THREE.InstancedMesh(
+      this.fragilePlateGeo,
+      this.materials.fragilePlateMat,
+      SLOT_MAX_FRAGILE,
+    );
+    this.fragilePlateMesh.receiveShadow = true;
+    initIdentityMatrices(this.fragilePlateMesh, SLOT_MAX_FRAGILE);
+
+    this.boostDirAttr = new THREE.InstancedBufferAttribute(this.boostDirs, 2);
+    this.boostDirAttr.setUsage(THREE.DynamicDrawUsage);
+    this.boostPadGeo = geometries.boostPad.clone();
+    this.boostPadGeo.setAttribute('aBoostDir', this.boostDirAttr);
+    this.boostPadMesh = new THREE.InstancedMesh(
+      this.boostPadGeo,
+      this.materials.boostPadMat,
+      SLOT_MAX_BOOSTS,
+    );
+    this.boostPadMesh.renderOrder = 1;
+    initIdentityMatrices(this.boostPadMesh, SLOT_MAX_BOOSTS);
+
+    this.bumperHitAttr = new THREE.InstancedBufferAttribute(this.bumperHits, 1);
+    this.bumperHitAttr.setUsage(THREE.DynamicDrawUsage);
+    this.bumperGeo = geometries.bumperBody.clone();
+    this.bumperGeo.setAttribute('aBumperHit', this.bumperHitAttr);
+    this.bumperMesh = new THREE.InstancedMesh(
+      this.bumperGeo,
+      this.materials.bumperMat,
+      SLOT_MAX_BUMPERS,
+    );
+    this.bumperMesh.castShadow = true;
+    this.bumperMesh.receiveShadow = true;
+    initIdentityMatrices(this.bumperMesh, SLOT_MAX_BUMPERS);
 
     this.blackHolePitMesh = new THREE.Mesh(geometries.blackHolePit, this.materials.blackHolePitMat);
     this.blackHolePitMesh.frustumCulled = false;
@@ -251,11 +399,19 @@ export class BoardSlot {
       this.portalBevelMesh,
       this.portalPitMesh,
       this.portalRingMesh,
+      this.portalShieldMesh,
       this.trapFloorMesh,
       this.trapBevelMesh,
       this.trapPitMesh,
       this.trapDoorMesh,
       this.trapRingMesh,
+      this.relayPadMesh,
+      this.relayKeyMesh,
+      this.relayOrbMesh,
+      this.fragilePitMesh,
+      this.fragilePlateMesh,
+      this.boostPadMesh,
+      this.bumperMesh,
       this.blackHolePitMesh,
       this.blackHoleRingMesh,
     );
@@ -326,10 +482,59 @@ export class BoardSlot {
     this.trapSlideDirs[0] = 0;
     this.trapSlideDirs[1] = -1;
     this.trapSlideAttr.needsUpdate = true;
+    this.trapStates[0] = 0.5;
+    this.trapStates[1] = 0.5;
+    this.trapStates[2] = 1.0;
+    this.trapStates[3] = 0.0;
+    this.trapStateAttr.needsUpdate = true;
     commitInstanceWrites(this.trapDoorMesh, 1);
 
     setInstanceTranslation(this.trapRingMesh, 0, 0, -0.032, 0);
     commitInstanceWrites(this.trapRingMesh, 1);
+
+    this.portalShieldMesh.position.set(0, -0.02, 0);
+    this.portalShieldMesh.visible = true;
+    this.uniforms.uPortalLockInfo.value.set(1, 3, 0);
+    this.uniforms.uNextPortalGuide.value.set(0, 0, 1, 0);
+
+    setInstanceTranslation(this.relayPadMesh, 0, 0, -0.044, 0);
+    setInstanceTranslation(this.relayKeyMesh, 0, 0, 0.28, 0);
+    this.relayStates[0] = 0.25;
+    this.relayStateAttr.needsUpdate = true;
+    commitInstanceWrites(this.relayPadMesh, 1);
+    commitInstanceWrites(this.relayKeyMesh, 1);
+
+    this.orbPosDirs[0] = 0;
+    this.orbPosDirs[1] = 0;
+    this.orbPosDirs[2] = 1;
+    this.orbPosDirs[3] = 0;
+    this.orbStates[0] = 0.35;
+    this.orbStates[1] = 0.9;
+    this.orbStates[2] = 0;
+    this.orbStates[3] = 1;
+    commitInstancedAttribute(this.orbPosDirAttr, 1, 4);
+    commitInstancedAttribute(this.orbStateAttr, 1, 4);
+    commitInstanceWrites(this.relayOrbMesh, 1);
+    this.triggerKeyPickupPulse(false);
+
+    setInstanceTranslation(this.fragilePitMesh, 0, 0, -0.05, 0);
+    commitInstanceWrites(this.fragilePitMesh, 1);
+    setInstanceTranslation(this.fragilePlateMesh, 0, 0, -0.07, 0);
+    this.fragileStates[0] = 0.5;
+    this.fragileStates[1] = 0.0;
+    this.fragileStateAttr.needsUpdate = true;
+    commitInstanceWrites(this.fragilePlateMesh, 1);
+
+    setInstanceTranslation(this.boostPadMesh, 0, 0, -0.043, 0);
+    this.boostDirs[0] = 1;
+    this.boostDirs[1] = 0;
+    this.boostDirAttr.needsUpdate = true;
+    commitInstanceWrites(this.boostPadMesh, 1);
+
+    setInstanceTranslation(this.bumperMesh, 0, 0, -0.05, 0);
+    this.bumperHits[0] = 0.5;
+    this.bumperHitAttr.needsUpdate = true;
+    commitInstanceWrites(this.bumperMesh, 1);
 
     this.setBlackHole(0, 0, BLACK_HOLE_MAX_RADIUS, -1, 0.15);
 
@@ -423,6 +628,11 @@ export class BoardSlot {
       setInstanceTranslation(this.trapRingMesh, i, t.x, -0.032, t.z);
       this.trapSlideDirs[i * 2] = t.slideDirX;
       this.trapSlideDirs[i * 2 + 1] = t.slideDirZ;
+      const stateBase = i * 4;
+      this.trapStates[stateBase] = 0;
+      this.trapStates[stateBase + 1] = 0;
+      this.trapStates[stateBase + 2] = 1;
+      this.trapStates[stateBase + 3] = 0;
     }
     commitInstanceWrites(this.trapFloorMesh, trapCount);
     commitInstancedAttribute(this.trapWallMaskAttr, trapCount);
@@ -431,6 +641,68 @@ export class BoardSlot {
     commitInstanceWrites(this.trapDoorMesh, trapCount);
     commitInstanceWrites(this.trapRingMesh, trapCount);
     commitInstancedAttribute(this.trapSlideAttr, trapCount, 2);
+    commitInstancedAttribute(this.trapStateAttr, trapCount, 4);
+
+    const relayCount = Math.min(compiled.relays.length, SLOT_MAX_RELAYS);
+    for (let i = 0; i < relayCount; i++) {
+      const r = compiled.relays[i];
+      setInstanceTranslation(this.relayPadMesh, i, r.x, -0.044, r.z);
+      setInstanceTranslation(this.relayKeyMesh, i, r.x, 0.28, r.z);
+      this.relayStates[i] = 0;
+    }
+    commitInstanceWrites(this.relayPadMesh, relayCount);
+    commitInstanceWrites(this.relayKeyMesh, relayCount);
+    commitInstancedAttribute(this.relayStateAttr, relayCount, 1);
+    this.clearRelayOrbs();
+    this.clearKeyPickupPulse();
+
+    const uTargets = this.uniforms.uRelayTargets.value;
+    for (let i = 0; i < 4; i++) {
+      uTargets[i].set(0, 0, 0, 0);
+    }
+
+    const lockedPortal = compiled.portals.find((p) => p.locked);
+    if (lockedPortal && relayCount > 0) {
+      this.portalShieldMesh.position.set(lockedPortal.x, -0.02, lockedPortal.z);
+      this.portalShieldMesh.visible = true;
+      this.uniforms.uPortalLockInfo.value.set(0, relayCount, 0);
+      this.uniforms.uNextPortalGuide.value.set(lockedPortal.x, lockedPortal.z, 1, 0);
+    } else {
+      this.portalShieldMesh.visible = false;
+      this.uniforms.uPortalLockInfo.value.set(0, 0, 1);
+      this.uniforms.uNextPortalGuide.value.set(0, 0, 0, 0);
+    }
+
+    const fragileCount = Math.min(compiled.fragiles.length, SLOT_MAX_FRAGILE);
+    for (let i = 0; i < fragileCount; i++) {
+      const f = compiled.fragiles[i];
+      setInstanceTranslation(this.fragilePitMesh, i, f.x, -0.05, f.z);
+      setInstanceTranslation(this.fragilePlateMesh, i, f.x, -0.07, f.z);
+      this.fragileStates[i * 2] = 0;
+      this.fragileStates[i * 2 + 1] = 0;
+    }
+    commitInstanceWrites(this.fragilePitMesh, fragileCount);
+    commitInstanceWrites(this.fragilePlateMesh, fragileCount);
+    commitInstancedAttribute(this.fragileStateAttr, fragileCount, 2);
+
+    const boostCount = Math.min(compiled.boosts.length, SLOT_MAX_BOOSTS);
+    for (let i = 0; i < boostCount; i++) {
+      const b = compiled.boosts[i];
+      setInstanceTranslation(this.boostPadMesh, i, b.x, -0.043, b.z);
+      this.boostDirs[i * 2] = b.dirX;
+      this.boostDirs[i * 2 + 1] = b.dirZ;
+    }
+    commitInstanceWrites(this.boostPadMesh, boostCount);
+    commitInstancedAttribute(this.boostDirAttr, boostCount, 2);
+
+    const bumperCount = Math.min(compiled.bumpers.length, SLOT_MAX_BUMPERS);
+    for (let i = 0; i < bumperCount; i++) {
+      const bmp = compiled.bumpers[i];
+      setInstanceTranslation(this.bumperMesh, i, bmp.x, -0.05, bmp.z);
+      this.bumperHits[i] = 0;
+    }
+    commitInstanceWrites(this.bumperMesh, bumperCount);
+    commitInstancedAttribute(this.bumperHitAttr, bumperCount, 1);
 
     this.group.visible = true;
   }
@@ -458,6 +730,15 @@ export class BoardSlot {
     this.materials.trapPitMat.transparent = transparent;
     this.materials.trapPitMat.needsUpdate = true;
 
+    this.materials.relayKeyMat.transparent = transparent;
+    this.materials.relayKeyMat.needsUpdate = true;
+
+    this.materials.fragilePitMat.transparent = transparent;
+    this.materials.fragilePitMat.needsUpdate = true;
+
+    this.materials.bumperMat.transparent = transparent;
+    this.materials.bumperMat.needsUpdate = true;
+
     this.materials.blackHolePitMat.transparent = transparent;
     this.materials.blackHolePitMat.needsUpdate = true;
   }
@@ -480,18 +761,101 @@ export class BoardSlot {
     this.setTransparentMode(needsTransparent);
   }
 
-  setAnimationUniforms(
-    progress: number,
-    pulse: number,
-    warning: number,
-    trapAngle: number,
-    elapsedTime: number,
-  ): void {
-    this.uniforms.uTrapProgress.value = progress;
-    this.uniforms.uTrapPulse.value = pulse;
-    this.uniforms.uTrapWarning.value = warning;
-    this.uniforms.uTrapAngle.value = trapAngle;
+  setTimeUniform(elapsedTime: number): void {
     this.uniforms.uTime.value = elapsedTime;
+  }
+
+  updateTrapStates(count: number, states: Float32Array): void {
+    const n = Math.min(count, SLOT_MAX_TRAPS);
+    if (n <= 0) return;
+    this.trapStates.set(states.subarray(0, n * 4), 0);
+    commitInstancedAttribute(this.trapStateAttr, n, 4);
+  }
+
+  updateRelayStates(
+    count: number,
+    visualStates: Float32Array,
+    targets: readonly RelayGuideTarget[],
+    nextX: number,
+    nextZ: number,
+    hasNext: boolean,
+    unlocked: boolean,
+    collected: number,
+    total: number,
+    unlockFade: number,
+  ): void {
+    const n = Math.min(count, SLOT_MAX_RELAYS);
+    if (n > 0) {
+      this.relayStates.set(visualStates.subarray(0, n), 0);
+      commitInstancedAttribute(this.relayStateAttr, n, 1);
+    }
+
+    const uTargets = this.uniforms.uRelayTargets.value;
+    for (let i = 0; i < 4; i++) {
+      const t = i < targets.length ? targets[i] : null;
+      if (t && t.active) {
+        uTargets[i].set(t.x, t.z, 1, 0);
+      } else {
+        uTargets[i].set(0, 0, 0, 0);
+      }
+    }
+
+    this.uniforms.uNextPortalGuide.value.set(
+      nextX,
+      nextZ,
+      hasNext ? 1 : 0,
+      unlocked ? 1 : 0,
+    );
+    this.uniforms.uPortalLockInfo.value.set(collected, total, unlockFade);
+    this.portalShieldMesh.visible = hasNext && total > 0 && unlockFade < 0.999;
+  }
+
+  updateRelayOrbs(count: number, posDir: Float32Array, states: Float32Array): void {
+    const n = Math.min(count, SLOT_MAX_RELAYS);
+    if (n > 0) {
+      this.orbPosDirs.set(posDir.subarray(0, n * 4), 0);
+      this.orbStates.set(states.subarray(0, n * 4), 0);
+      commitInstancedAttribute(this.orbPosDirAttr, n, 4);
+      commitInstancedAttribute(this.orbStateAttr, n, 4);
+    }
+    this.relayOrbMesh.count = n;
+    this.relayOrbMesh.visible = n > 0;
+  }
+
+  clearRelayOrbs(): void {
+    this.relayOrbMesh.count = 0;
+    this.relayOrbMesh.visible = false;
+  }
+
+  triggerKeyPickupPulse(isFinal: boolean): void {
+    this.uniforms.uKeyPickupPulse.value.set(0, isFinal ? 1 : 0);
+  }
+
+  stepKeyPickupPulse(dt: number): void {
+    const pulse = this.uniforms.uKeyPickupPulse.value;
+    if (pulse.x >= KEY_PICKUP_PULSE_SECONDS) return;
+    pulse.x += dt;
+    if (pulse.x >= KEY_PICKUP_PULSE_SECONDS) {
+      pulse.set(10.0, 0.0);
+    }
+  }
+
+  clearKeyPickupPulse(): void {
+    this.uniforms.uKeyPickupPulse.value.set(10.0, 0.0);
+  }
+
+  updateFragileStates(count: number, states: Float32Array): void {
+    const n = Math.min(count, SLOT_MAX_FRAGILE);
+    if (n <= 0) return;
+    this.fragileStates.set(states.subarray(0, n * 2), 0);
+    commitInstancedAttribute(this.fragileStateAttr, n, 2);
+  }
+
+  updateBumperHits(count: number, hits: Float32Array): void {
+    const n = Math.min(count, SLOT_MAX_BUMPERS);
+    if (n <= 0) return;
+    this.bumperHits.set(hits.subarray(0, n), 0);
+    commitInstancedAttribute(this.bumperHitAttr, n, 1);
   }
 
   setBallKinematics(x: number, z: number, active: number, heightFade: number): void {
@@ -545,7 +909,7 @@ export class BoardSlot {
     this.trail.clear();
   }
 
-  triggerImpact(x: number, z: number, strength: number): void {
+  triggerImpact(x: number, z: number, strength: number, colorHex = '#24c8ff'): void {
     const state = this.uniforms.uImpactState.value;
     const clampedStrength = Math.max(0, Math.min(1, strength));
     if (state.y > 0.001) {
@@ -553,6 +917,7 @@ export class BoardSlot {
       if (state.x < 0.07 && clampedStrength <= remaining) return;
     }
     this.uniforms.uImpactPos.value.set(x, z);
+    this.uniforms.uImpactColor.value.set(colorHex);
     state.set(0, clampedStrength);
   }
 
@@ -571,6 +936,8 @@ export class BoardSlot {
 
   setCastsStaticShadows(enabled: boolean): void {
     this.wallMesh.castShadow = enabled;
+    this.bumperMesh.castShadow = enabled;
+    this.relayKeyMesh.castShadow = enabled;
   }
 
   dispose(): void {
@@ -578,7 +945,15 @@ export class BoardSlot {
     this.floorGeo.dispose();
     this.portalFloorGeo.dispose();
     this.trapFloorGeo.dispose();
+    this.trapPitGeo.dispose();
     this.trapDoorGeo.dispose();
+    this.trapRingGeo.dispose();
+    this.relayPadGeo.dispose();
+    this.relayKeyGeo.dispose();
+    this.relayOrbGeo.dispose();
+    this.fragilePlateGeo.dispose();
+    this.boostPadGeo.dispose();
+    this.bumperGeo.dispose();
     disposeSlotMaterials(this.materials);
   }
 }

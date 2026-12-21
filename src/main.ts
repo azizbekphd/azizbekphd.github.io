@@ -25,6 +25,9 @@ function bootstrap(): void {
     isMobile,
     initialReady,
     onNavigate: (path, fromPath) => router.navigate(path, fromPath),
+    onKeyProgress: (collected, total, justCollected) => {
+      overlays.setKeyProgress(collected, total, justCollected);
+    },
   });
 
   const syncOrientation = () => {
