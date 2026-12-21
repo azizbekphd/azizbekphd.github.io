@@ -4,6 +4,7 @@ import type { CompiledMaze } from '../maze/compiledMaze';
 import type { MazeDescriptor } from '../maze/types';
 import { mazeFromPath, resolveFailDestination, resolvePortalDestination } from '../maze/routing';
 import { markDuration, updateRuntimeStats } from '../utils/perf';
+import { AudioEngine, type ContinuousAudioState } from './AudioEngine';
 import { createBallStudioEnv } from './ballStudioEnv';
 import { BoardSlot, type RelayGuideTarget } from './BoardSlot';
 import {
@@ -96,6 +97,15 @@ export class MazeEngine {
   private readonly postFx: PostFX;
   private readonly input: InputController;
   private readonly haptics: HapticsController;
+  private readonly audio = new AudioEngine();
+  private readonly audioState: ContinuousAudioState = {
+    speed: 0,
+    grounded: false,
+    onCryo: false,
+    onBoost: false,
+    fallIntensity: 0,
+    active: false,
+  };
   private readonly physics = new MazePhysics();
 
   private readonly ballMesh: THREE.Mesh;
@@ -324,6 +334,11 @@ export class MazeEngine {
     this.onVisibilityBound = () => {
       if (document.visibilityState === 'visible') {
         this.lastFrameTimeMs = performance.now();
+        if (this.rafId !== 0) {
+          this.audio.setPaused(false);
+        }
+      } else {
+        this.audio.setPaused(true);
       }
     };
     window.addEventListener('resize', this.onResizeBound, { passive: true });
@@ -570,11 +585,29 @@ export class MazeEngine {
 
   async setReady(): Promise<void> {
     if (this.isReady) return;
+    this.audio.unlock();
     await this.input.requestMobilePermission();
     this.isReady = true;
     this.ballMesh.visible = true;
     this.activeSlot.triggerImpact(this.physics.x, this.physics.z, 0.72);
     this.haptics.enter();
+    this.audio.playEnter();
+  }
+
+  unlockAudio(): void {
+    this.audio.unlock();
+  }
+
+  isAudioMuted(): boolean {
+    return this.audio.isMuted();
+  }
+
+  setAudioMuted(muted: boolean): void {
+    this.audio.setMuted(muted);
+  }
+
+  toggleAudioMuted(): boolean {
+    return this.audio.toggleMuted();
   }
 
   getMobileControlMode(): MobileControlMode {
@@ -683,6 +716,7 @@ export class MazeEngine {
     this.transitionPhase = 'blackhole';
     this.transitionStartMs = performance.now();
     this.haptics.blackHole();
+    this.audio.playBlackHole(direction);
   }
 
   pause(): void {
@@ -693,12 +727,14 @@ export class MazeEngine {
     this.input.resetDesktopInput();
     this.input.resetMobileJoystick();
     this.haptics.cancel();
+    this.audio.setPaused(true);
   }
 
   resume(): void {
     if (this.disposed || this.rafId !== 0) return;
     this.handleResize();
     this.lastFrameTimeMs = performance.now();
+    this.audio.setPaused(false);
     this.rafId = window.requestAnimationFrame(this.frameLoop);
   }
 
@@ -785,6 +821,7 @@ export class MazeEngine {
     newActiveSlot.clearKeyPickupPulse();
     newActiveSlot.triggerImpact(this.physics.x, this.physics.z, 1.0);
     this.haptics.land();
+    this.audio.playLand();
 
     this.activeDescriptor = this.nextDescriptor;
     this.nextDescriptor = null;
@@ -974,6 +1011,7 @@ export class MazeEngine {
 
         this.onKeyProgress?.(this.activeRelaysCollectedCount, relayCount, true);
         this.haptics.keyCollect(isFinal);
+        this.audio.playKeyCollect(this.activeRelaysCollectedCount, relayCount, isFinal);
       }
 
       const bumperIdx = this.physics.lastBumperHitIndex;
@@ -986,6 +1024,7 @@ export class MazeEngine {
           '#ff3bd4',
         );
         this.haptics.bumperHit();
+        this.audio.playBumperHit();
         hadBumperHit = true;
       }
 
@@ -998,6 +1037,7 @@ export class MazeEngine {
         this.activeFragilePhase[fragileIdx] = 1;
         this.activeFragileTimer[fragileIdx] = 0;
         this.haptics.fragileTouch();
+        this.audio.playFragileTouch();
       }
 
       const tpIdx = this.physics.lastTeleporterEnteredIndex;
@@ -1016,6 +1056,7 @@ export class MazeEngine {
           this.activeSlot.clearTrail();
           this.activeSlot.triggerImpact(dst.x, dst.z, 0.92, dst.color);
           this.haptics.teleport();
+          this.audio.playTeleport();
         }
       }
     }
@@ -1073,6 +1114,9 @@ export class MazeEngine {
     }
 
     const hadWallImpact = this.transitionPhase === 'idle' && this.physics.lastImpactSpeed > 0.8;
+    if (this.transitionPhase === 'idle' && this.physics.lastImpactSpeed > 1.2 && !hadBumperHit) {
+      this.audio.playWallImpact(this.physics.lastImpactSpeed);
+    }
     if (this.transitionPhase === 'idle' && this.physics.lastImpactSpeed > 2.1 && !hadBumperHit) {
       const impactStrength = Math.max(
         0.12,
@@ -1110,6 +1154,7 @@ export class MazeEngine {
             isFinal ? 1.0 : 0.72,
             isFinal ? '#00ff88' : '#ffbe2e',
           );
+          this.audio.playPortalUnlock(isFinal);
         } else {
           const u =
             nextP < 0.5 ? 2 * nextP * nextP : 1 - Math.pow(-2 * nextP + 2, 2) * 0.5;
@@ -1161,6 +1206,7 @@ export class MazeEngine {
           this.activeFragileVisual[base + 1] = 0.05;
           const frag = activeCompiled.fragiles[i];
           this.activeSlot.triggerImpact(frag.x, frag.z, 0.55, '#ff8822');
+          this.audio.playFragileCollapse();
         } else {
           this.activeFragileVisual[base] = Math.min(1, timer / FRAGILE_COLLAPSE_SECONDS);
           this.activeFragileVisual[base + 1] = 0;
@@ -1218,12 +1264,14 @@ export class MazeEngine {
           nextTier,
         );
         this.haptics.portalEnter();
+        this.audio.playPortalEnter();
         this.startTransition(dest, trig.x, trig.y, trig.z, 'portal');
       } else if (trig.kind === 'trap' || trig.kind === 'laser') {
         if (trig.kind === 'laser') {
           this.activeSlot.triggerImpact(trig.x, trig.z, 1.0, '#ff2442');
         }
         this.haptics.fail(trig.kind);
+        this.audio.playFail(trig.kind);
         const dest = resolveFailDestination(this.activeDescriptor.path);
         if (dest) {
           this.startTransition(dest, trig.x, trig.y, trig.z, 'fail');
@@ -1324,6 +1372,14 @@ export class MazeEngine {
       activeHeightFade,
       hadWallImpact || hadBumperHit,
     );
+    this.audioState.speed = ballSpeed;
+    this.audioState.grounded =
+      this.transitionPhase === 'idle' && Math.abs(this.physics.y - BALL_RADIUS) < 0.08;
+    this.audioState.onCryo = this.physics.onCryo;
+    this.audioState.onBoost = this.physics.onBoost;
+    this.audioState.fallIntensity = this.fallVisualIntensity;
+    this.audioState.active = this.isReady && !this.disposed;
+    this.audio.updateContinuous(this.audioState);
     if (this.nextDescriptor && isDropping) {
       const distToNextBoard = this.interpPos.y - this.transitionTargetY;
       const nextBallFade = Math.max(0, Math.min(1, 1.0 - distToNextBoard / 3.2));
@@ -1443,6 +1499,7 @@ export class MazeEngine {
     window.removeEventListener('resize', this.onResizeBound);
     document.removeEventListener('visibilitychange', this.onVisibilityBound);
 
+    this.audio.dispose();
     this.haptics.cancel();
     this.input.dispose();
     this.activeSlot.dispose();

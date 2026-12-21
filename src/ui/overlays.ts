@@ -11,6 +11,7 @@ export interface AppOverlays {
   setEndlessRun: (snapshot: EndlessRunSnapshot) => void;
   setEndlessTimer: (elapsedMs: number) => void;
   setMobileControlMode: (mode: MobileControlMode) => void;
+  setAudioMuted: (muted: boolean) => void;
   dispose: () => void;
 }
 
@@ -411,11 +412,55 @@ function createJoystickDialSvg(): SVGSVGElement {
   return svg;
 }
 
+function createAudioIconSvg(): SVGSVGElement {
+  const svg = createSvgElement('svg', {
+    class: 'audio-mute-btn__icon',
+    viewBox: '0 0 20 20',
+    width: '18',
+    height: '18',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  const speaker = createSvgElement('path', {
+    d: 'M3.5 7.75H6.6L10.3 4.4V15.6L6.6 12.25H3.5C3.09 12.25 2.75 11.91 2.75 11.5V8.5C2.75 8.09 3.09 7.75 3.5 7.75Z',
+    fill: 'currentColor',
+    'fill-opacity': '0.2',
+    stroke: 'currentColor',
+    'stroke-width': '1.4',
+    'stroke-linejoin': 'round',
+  });
+  const waves = createSvgElement('g', { class: 'audio-mute-btn__waves' });
+  waves.append(
+    createSvgElement('path', {
+      d: 'M13.1 7.35C14.05 8.18 14.05 11.82 13.1 12.65',
+      stroke: 'currentColor',
+      'stroke-width': '1.45',
+      'stroke-linecap': 'round',
+    }),
+    createSvgElement('path', {
+      d: 'M15.4 5.2C17.2 7.25 17.2 12.75 15.4 14.8',
+      stroke: 'currentColor',
+      'stroke-width': '1.45',
+      'stroke-linecap': 'round',
+    }),
+  );
+  const slash = createSvgElement('path', {
+    class: 'audio-mute-btn__slash',
+    d: 'M13.1 7.6L17.4 12.4M17.4 7.6L13.1 12.4',
+    stroke: 'currentColor',
+    'stroke-width': '1.55',
+    'stroke-linecap': 'round',
+  });
+  svg.append(speaker, waves, slash);
+  return svg;
+}
+
 export function createOverlays(
   root: HTMLElement,
   isMobile: boolean,
   onBack: () => void,
   onJoystick?: (nx: number, ny: number) => void,
+  onToggleMute?: () => void,
 ): AppOverlays {
   const shell = document.createElement('div');
   shell.className = isMobile ? 'maze-shell maze-shell--mobile' : 'maze-shell';
@@ -677,6 +722,40 @@ export function createOverlays(
     }
   };
 
+  const muteButton = document.createElement('button');
+  muteButton.type = 'button';
+  muteButton.className = 'audio-mute-btn';
+  muteButton.setAttribute('aria-pressed', 'false');
+  muteButton.setAttribute('aria-label', 'Mute sound');
+  muteButton.title = isMobile ? 'Mute' : 'Mute (M)';
+  muteButton.appendChild(createAudioIconSvg());
+
+  const onMuteClick = (event: MouseEvent) => {
+    event.stopPropagation();
+    muteButton.blur();
+    onToggleMute?.();
+  };
+  muteButton.addEventListener('click', onMuteClick);
+  shell.appendChild(muteButton);
+
+  const muteSlot = initOverlaySlot(muteButton, false);
+
+  const setAudioMuted = (muted: boolean) => {
+    muteButton.classList.toggle('is-muted', muted);
+    muteButton.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    muteButton.setAttribute('aria-label', muted ? 'Unmute sound' : 'Mute sound');
+    muteButton.title = muted
+      ? (isMobile ? 'Unmute' : 'Unmute (M)')
+      : (isMobile ? 'Mute' : 'Mute (M)');
+  };
+
+  const syncMuteVisibility = () => {
+    const muteVisible = ready && !landscape;
+    muteButton.disabled = !muteVisible;
+    muteButton.tabIndex = muteVisible ? 0 : -1;
+    setOverlayVisible(muteSlot, muteVisible);
+  };
+
   const syncBackVisibility = () => {
     const backVisible = canGoBack && ready && !landscape;
     backButton.disabled = !backVisible;
@@ -686,6 +765,7 @@ export function createOverlays(
   syncBackVisibility();
   syncKeyHudVisibility();
   syncRunHudVisibility();
+  syncMuteVisibility();
 
   if (!isMobile) {
     root.replaceChildren(shell);
@@ -701,14 +781,20 @@ export function createOverlays(
       setEndlessRun,
       setEndlessTimer,
       setMobileControlMode() {},
+      setAudioMuted,
       dispose() {
         if (backSlot.hideTimer !== null) {
           window.clearTimeout(backSlot.hideTimer);
           backSlot.hideTimer = null;
         }
+        if (muteSlot.hideTimer !== null) {
+          window.clearTimeout(muteSlot.hideTimer);
+          muteSlot.hideTimer = null;
+        }
         disposeKeyHud();
         disposeRunHud();
         backButton.removeEventListener('click', onBackClick);
+        muteButton.removeEventListener('click', onMuteClick);
         shell.remove();
       },
     };
@@ -867,6 +953,7 @@ export function createOverlays(
     syncBackVisibility();
     syncKeyHudVisibility();
     syncRunHudVisibility();
+    syncMuteVisibility();
     syncJoystickVisibility();
   };
 
@@ -893,15 +980,21 @@ export function createOverlays(
       shell.classList.toggle('maze-shell--mobile-joystick', nextMode === 'joystick');
       syncVisibility();
     },
+    setAudioMuted,
     dispose() {
       if (backSlot.hideTimer !== null) {
         window.clearTimeout(backSlot.hideTimer);
         backSlot.hideTimer = null;
       }
+      if (muteSlot.hideTimer !== null) {
+        window.clearTimeout(muteSlot.hideTimer);
+        muteSlot.hideTimer = null;
+      }
       disposeKeyHud();
       disposeRunHud();
       shell.removeEventListener('contextmenu', onShellContextMenu);
       backButton.removeEventListener('click', onBackClick);
+      muteButton.removeEventListener('click', onMuteClick);
       joystickPad.removeEventListener('pointerdown', onJoyPointerDown);
       joystickPad.removeEventListener('pointermove', onJoyPointerMove);
       joystickPad.removeEventListener('pointerup', onJoyPointerEnd);

@@ -249,6 +249,8 @@ export class MazePhysics {
   lastRelayActivatedIndex = -1;
   lastFragileTouchedIndex = -1;
   lastTeleporterEnteredIndex = -1;
+  onBoost = false;
+  onCryo = false;
 
   resetAt(x: number, y: number, z: number): void {
     this.x = x;
@@ -283,6 +285,8 @@ export class MazePhysics {
     this.lastRelayActivatedIndex = -1;
     this.lastFragileTouchedIndex = -1;
     this.lastTeleporterEnteredIndex = -1;
+    this.onBoost = false;
+    this.onCryo = false;
   }
 
   /**
@@ -310,6 +314,8 @@ export class MazePhysics {
     this.lastRelayActivatedIndex = -1;
     this.lastFragileTouchedIndex = -1;
     this.lastTeleporterEnteredIndex = -1;
+    this.onBoost = false;
+    this.onCryo = false;
   }
 
   teleportTo(x: number, z: number, maxExitSpeed = TELEPORT_EXIT_MAX_SPEED): void {
@@ -335,6 +341,8 @@ export class MazePhysics {
     this.lastBumperHitSpeed = 0;
     this.lastFragileTouchedIndex = -1;
     this.lastTeleporterEnteredIndex = -1;
+    this.onBoost = false;
+    this.onCryo = false;
   }
 
   getInterpolationAlpha(): number {
@@ -389,6 +397,8 @@ export class MazePhysics {
     this.lastRelayActivatedIndex = -1;
     this.lastFragileTouchedIndex = -1;
     this.lastTeleporterEnteredIndex = -1;
+    this.onBoost = false;
+    this.onCryo = false;
 
     let currentPhase = params.phase;
 
@@ -446,6 +456,9 @@ export class MazePhysics {
 
     const onCryo =
       Math.abs(this.y - BALL_RADIUS) < 0.06 && isCryoAtBall(params.maze, this.x, this.z);
+    if (onCryo) {
+      this.onCryo = true;
+    }
     const gripScale = onCryo ? CRYO_GRIP_SCALE : 1.0;
 
     this.vx += this.gx * gripScale * dt;
@@ -514,6 +527,7 @@ export class MazePhysics {
     if (maze.cells[idx] !== CELL_BOOST) return;
     const boostIdx = maze.boostIndexByCell[idx];
     if (boostIdx < 0) return;
+    this.onBoost = true;
     const boost = maze.boosts[boostIdx];
 
     this.vx += boost.dirX * BOOST_ACCEL * dt;

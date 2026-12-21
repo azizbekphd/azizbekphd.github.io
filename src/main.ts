@@ -35,6 +35,10 @@ function bootstrap(): void {
     (nx, ny) => {
       engine?.setMobileJoystick(nx, ny);
     },
+    () => {
+      if (!engine) return;
+      overlays.setAudioMuted(engine.toggleAudioMuted());
+    },
   );
   overlays.setCanGoBack(router.canGoBack());
   overlays.setEndlessRun(
@@ -74,6 +78,7 @@ function bootstrap(): void {
   });
   engine = mazeEngine;
   overlays.setMobileControlMode(mazeEngine.getMobileControlMode());
+  overlays.setAudioMuted(mazeEngine.isAudioMuted());
 
   const syncOrientation = () => {
     if (!isMobile) return;
@@ -98,6 +103,7 @@ function bootstrap(): void {
   const handleFirstTap = () => {
     if (!isMobile || window.innerWidth > window.innerHeight) return;
     window.removeEventListener('click', handleFirstTap);
+    mazeEngine.unlockAudio();
     void mazeEngine.setReady().then(() => {
       isReady = true;
       overlays.setReady(true);
@@ -106,8 +112,16 @@ function bootstrap(): void {
       }
     });
   };
+  const onFirstDesktopGesture = () => {
+    window.removeEventListener('pointerdown', onFirstDesktopGesture);
+    window.removeEventListener('keydown', onFirstDesktopGesture);
+    mazeEngine.unlockAudio();
+  };
   if (isMobile) {
     window.addEventListener('click', handleFirstTap);
+  } else {
+    window.addEventListener('pointerdown', onFirstDesktopGesture);
+    window.addEventListener('keydown', onFirstDesktopGesture);
   }
 
   const onVisibilityChange = () => {
@@ -160,6 +174,9 @@ function bootstrap(): void {
     if ((event.key === 'Backspace' || event.key === 'Escape') && router.canGoBack()) {
       event.preventDefault();
       router.goBack();
+    } else if (event.code === 'KeyM') {
+      event.preventDefault();
+      overlays.setAudioMuted(mazeEngine.toggleAudioMuted());
     }
   };
 
@@ -169,6 +186,8 @@ function bootstrap(): void {
     window.removeEventListener('resize', syncOrientation);
     window.removeEventListener('orientationchange', syncOrientation);
     window.removeEventListener('click', handleFirstTap);
+    window.removeEventListener('pointerdown', onFirstDesktopGesture);
+    window.removeEventListener('keydown', onFirstDesktopGesture);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('pagehide', onPageHide);
