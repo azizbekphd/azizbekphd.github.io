@@ -98,8 +98,6 @@ describe('HapticsController', () => {
 
     controller.enter();
     advance(50);
-    controller.calibrate();
-    advance(150);
     controller.fragileTouch();
     advance(200);
     controller.bumperHit();
@@ -123,7 +121,6 @@ describe('HapticsController', () => {
 
     expect(calls).toEqual([
       15,
-      [12, 24, 12],
       [10, 28, 12],
       [24, 22, 12],
       [14, 30, 22],

@@ -32,9 +32,6 @@ function bootstrap(): void {
     () => {
       router.goBack();
     },
-    () => {
-      engine?.calibrateTilt();
-    },
     (nx, ny) => {
       engine?.setMobileJoystick(nx, ny);
     },

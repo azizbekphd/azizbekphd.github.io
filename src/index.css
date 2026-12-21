@@ -449,138 +449,6 @@ html, body, #root {
   color: #ffd778;
 }
 
-.tilt-cal-wrap {
-  position: fixed;
-  bottom: max(18px, env(safe-area-inset-bottom));
-  right: max(18px, env(safe-area-inset-right));
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-  contain: layout style;
-  pointer-events: none;
-  font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  opacity: 0;
-  transform: translateY(6px) scale(0.96);
-  transition:
-    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.tilt-cal-wrap.is-visible {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-}
-
-.tilt-cal-wrap.is-gone {
-  display: none;
-}
-
-.tilt-cal-btn {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border-radius: 11px;
-  border: 1px solid rgba(152, 186, 224, 0.2);
-  background: linear-gradient(155deg, rgba(24, 31, 42, 0.92) 0%, rgba(12, 16, 23, 0.95) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(214, 232, 255, 0.12),
-    0 10px 26px rgba(0, 0, 0, 0.45);
-  color: #e6f0ff;
-  cursor: pointer;
-  pointer-events: none;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-  transition:
-    border-color 140ms ease,
-    box-shadow 140ms ease,
-    color 140ms ease,
-    transform 120ms ease;
-}
-
-.tilt-cal-wrap.is-visible .tilt-cal-btn {
-  pointer-events: auto;
-}
-
-.tilt-cal-btn::after {
-  content: '';
-  position: absolute;
-  inset: -3px;
-  border-radius: 13px;
-  border: 1.5px solid rgba(41, 199, 255, 0.85);
-  opacity: 0;
-  transform: scale(0.82);
-  pointer-events: none;
-}
-
-.tilt-cal-btn.is-pulse-a::after {
-  animation: tilt-cal-ring-a 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.tilt-cal-btn.is-pulse-b::after {
-  animation: tilt-cal-ring-b 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.tilt-cal-btn:hover,
-.tilt-cal-btn:focus-visible {
-  border-color: rgba(41, 199, 255, 0.58);
-  color: #29c7ff;
-  box-shadow:
-    inset 0 1px 0 rgba(198, 235, 255, 0.2),
-    0 10px 28px rgba(0, 0, 0, 0.5),
-    0 0 18px rgba(41, 199, 255, 0.24);
-  outline: none;
-}
-
-.tilt-cal-btn:active {
-  transform: scale(0.94);
-  border-color: rgba(116, 224, 255, 0.78);
-  color: #7ee2ff;
-}
-
-.tilt-cal-btn__icon {
-  display: block;
-}
-
-.tilt-cal__toast {
-  padding: 5px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(41, 199, 255, 0.56);
-  background: linear-gradient(155deg, rgba(14, 34, 46, 0.94) 0%, rgba(10, 18, 26, 0.96) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(198, 235, 255, 0.18),
-    0 8px 22px rgba(0, 0, 0, 0.45),
-    0 0 18px rgba(41, 199, 255, 0.26);
-  font-size: 0.62rem;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  line-height: 1;
-  color: #9ee8ff;
-  opacity: 0;
-  visibility: hidden;
-  will-change: transform, opacity;
-  transform: translateY(6px) scale(0.95);
-  transition:
-    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    visibility 0s linear 200ms;
-}
-
-.tilt-cal__toast.is-visible {
-  opacity: 1;
-  visibility: visible;
-  transform: translateY(0) scale(1);
-  transition:
-    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    visibility 0s;
-}
-
 .touch-joystick {
   position: fixed;
   left: 50%;
@@ -956,21 +824,6 @@ html, body, #root {
   text-shadow: 0 0 14px rgba(41, 199, 255, 0.32);
 }
 
-@media (max-width: 520px) {
-  .maze-shell--mobile-motion .run-hud {
-    left: max(14px, env(safe-area-inset-left));
-    transform: translateY(6px) scale(0.96);
-  }
-
-  .maze-shell--mobile-motion .run-hud.is-visible {
-    transform: translateY(0) scale(1);
-  }
-
-  .tilt-cal-wrap {
-    right: max(14px, env(safe-area-inset-right));
-  }
-}
-
 @media (max-width: 400px) {
   .touch-joystick__pad {
     width: 110px;
@@ -1070,28 +923,6 @@ html, body, #root {
   }
 }
 
-@keyframes tilt-cal-ring-a {
-  0% {
-    opacity: 0.9;
-    transform: scale(0.82);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.48);
-  }
-}
-
-@keyframes tilt-cal-ring-b {
-  0% {
-    opacity: 0.9;
-    transform: scale(0.82);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.48);
-  }
-}
-
 @keyframes maze-spin {
   to {
     transform: rotate(360deg);
@@ -1141,9 +972,6 @@ html, body, #root {
   .key-hud__slot,
   .key-hud__toast,
   .run-hud,
-  .tilt-cal-wrap,
-  .tilt-cal-btn,
-  .tilt-cal__toast,
   .touch-joystick,
   .touch-joystick__knob,
   .mobile-overlay,
@@ -1156,8 +984,6 @@ html, body, #root {
   .key-hud.is-sheen-b::before,
   .key-hud__slot.is-just-collected,
   .key-hud__slot.is-just-collected::after,
-  .tilt-cal-btn.is-pulse-a::after,
-  .tilt-cal-btn.is-pulse-b::after,
   .emblem-ring,
   .emblem-ball,
   .tap-overlay__cta::before,

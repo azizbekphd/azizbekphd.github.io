@@ -585,16 +585,6 @@ export class MazeEngine {
     this.input.setMobileJoystick(nx, ny);
   }
 
-  calibrateTilt(): boolean {
-    if (!this.isMobile || this.input.getMobileControlMode() !== 'motion') return false;
-    const calibrated = this.input.calibrateMobileTilt();
-    if (this.isReady && this.transitionPhase === 'idle') {
-      this.activeSlot.triggerImpact(this.physics.x, this.physics.z, 0.5, '#29c7ff');
-    }
-    this.haptics.calibrate();
-    return calibrated;
-  }
-
   navigateToPath(target: string | MazeDescriptor): void {
     const descriptor = typeof target === 'string' ? mazeFromPath(target) : target;
     if (descriptor.path === this.activeDescriptor.path && this.transitionPhase === 'idle') return;

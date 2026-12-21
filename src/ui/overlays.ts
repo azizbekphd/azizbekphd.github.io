@@ -370,38 +370,6 @@ function createKeyIconSvg(): SVGSVGElement {
   return svg;
 }
 
-function createCalibrateReticleSvg(): SVGSVGElement {
-  const svg = createSvgElement('svg', {
-    class: 'tilt-cal-btn__icon',
-    viewBox: '0 0 20 20',
-    width: '20',
-    height: '20',
-    fill: 'none',
-    'aria-hidden': 'true',
-  });
-  const ring = createSvgElement('circle', {
-    cx: '10',
-    cy: '10',
-    r: '5.5',
-    stroke: 'currentColor',
-    'stroke-width': '1.4',
-  });
-  const dot = createSvgElement('circle', {
-    cx: '10',
-    cy: '10',
-    r: '1.5',
-    fill: 'currentColor',
-  });
-  const ticks = createSvgElement('path', {
-    d: 'M10 1.8V4.4M10 15.6V18.2M1.8 10H4.4M15.6 10H18.2',
-    stroke: 'currentColor',
-    'stroke-width': '1.4',
-    'stroke-linecap': 'round',
-  });
-  svg.append(ring, ticks, dot);
-  return svg;
-}
-
 function createJoystickDialSvg(): SVGSVGElement {
   const svg = createSvgElement('svg', {
     class: 'touch-joystick__dial',
@@ -447,7 +415,6 @@ export function createOverlays(
   root: HTMLElement,
   isMobile: boolean,
   onBack: () => void,
-  onCalibrate?: () => void,
   onJoystick?: (nx: number, ny: number) => void,
 ): AppOverlays {
   const shell = document.createElement('div');
@@ -799,22 +766,6 @@ export function createOverlays(
 
   let mobileMode: MobileControlMode = 'pending';
 
-  const calWrap = document.createElement('div');
-  calWrap.className = 'tilt-cal-wrap';
-
-  const calToast = document.createElement('div');
-  calToast.className = 'tilt-cal__toast';
-  calToast.textContent = 'ZEROED';
-
-  const calButton = document.createElement('button');
-  calButton.type = 'button';
-  calButton.className = 'tilt-cal-btn';
-  calButton.setAttribute('aria-label', 'Calibrate zero tilt');
-  calButton.title = 'Calibrate zero tilt';
-  calButton.appendChild(createCalibrateReticleSvg());
-
-  calWrap.append(calToast, calButton);
-
   const joystickWrap = document.createElement('div');
   joystickWrap.className = 'touch-joystick';
   joystickWrap.setAttribute('aria-label', 'Movement joystick');
@@ -827,10 +778,9 @@ export function createOverlays(
   joystickPad.append(createJoystickDialSvg(), joystickKnob);
   joystickWrap.appendChild(joystickPad);
 
-  shell.append(calWrap, joystickWrap, tapOverlay, orientationOverlay);
+  shell.append(joystickWrap, tapOverlay, orientationOverlay);
   root.replaceChildren(shell);
 
-  const calSlot = initOverlaySlot(calWrap, false);
   const joystickSlot = initOverlaySlot(joystickWrap, false);
   const tapSlot = initOverlaySlot(tapOverlay, true);
   const orientationSlot = initOverlaySlot(orientationOverlay, false);
@@ -901,51 +851,6 @@ export function createOverlays(
   joystickPad.addEventListener('lostpointercapture', onJoyPointerEnd);
   window.addEventListener('blur', onJoyBlur);
 
-  let calPulseTimer: number | null = null;
-  let calToastTimer: number | null = null;
-  let calPulseFlip = false;
-
-  const setCalToastVisible = (visible: boolean) => {
-    calToast.classList.toggle('is-visible', visible);
-    calToast.setAttribute('aria-hidden', visible ? 'false' : 'true');
-  };
-  setCalToastVisible(false);
-
-  const onCalClick = (event: MouseEvent) => {
-    event.stopPropagation();
-    calButton.blur();
-    onCalibrate?.();
-
-    calPulseFlip = !calPulseFlip;
-    calButton.classList.toggle('is-pulse-a', calPulseFlip);
-    calButton.classList.toggle('is-pulse-b', !calPulseFlip);
-    if (calPulseTimer !== null) window.clearTimeout(calPulseTimer);
-    calPulseTimer = window.setTimeout(() => {
-      calPulseTimer = null;
-      calButton.classList.remove('is-pulse-a', 'is-pulse-b');
-    }, 560);
-
-    if (ready && !landscape && mobileMode === 'motion') {
-      setCalToastVisible(true);
-      if (calToastTimer !== null) window.clearTimeout(calToastTimer);
-      calToastTimer = window.setTimeout(() => {
-        calToastTimer = null;
-        setCalToastVisible(false);
-      }, 1050);
-    }
-  };
-  calButton.addEventListener('click', onCalClick);
-
-  const syncCalVisibility = () => {
-    const calVisible = ready && !landscape && mobileMode === 'motion';
-    calButton.disabled = !calVisible;
-    calButton.tabIndex = calVisible ? 0 : -1;
-    setOverlayVisible(calSlot, calVisible);
-    if (!calVisible) {
-      setCalToastVisible(false);
-    }
-  };
-
   const syncJoystickVisibility = () => {
     const joyVisible = ready && !landscape && mobileMode === 'joystick';
     setOverlayVisible(joystickSlot, joyVisible);
@@ -954,7 +859,6 @@ export function createOverlays(
     }
   };
 
-  syncCalVisibility();
   syncJoystickVisibility();
 
   const syncVisibility = () => {
@@ -963,7 +867,6 @@ export function createOverlays(
     syncBackVisibility();
     syncKeyHudVisibility();
     syncRunHudVisibility();
-    syncCalVisibility();
     syncJoystickVisibility();
   };
 
@@ -999,7 +902,6 @@ export function createOverlays(
       disposeRunHud();
       shell.removeEventListener('contextmenu', onShellContextMenu);
       backButton.removeEventListener('click', onBackClick);
-      calButton.removeEventListener('click', onCalClick);
       joystickPad.removeEventListener('pointerdown', onJoyPointerDown);
       joystickPad.removeEventListener('pointermove', onJoyPointerMove);
       joystickPad.removeEventListener('pointerup', onJoyPointerEnd);
@@ -1010,18 +912,6 @@ export function createOverlays(
       if (joystickSlot.hideTimer !== null) {
         window.clearTimeout(joystickSlot.hideTimer);
         joystickSlot.hideTimer = null;
-      }
-      if (calSlot.hideTimer !== null) {
-        window.clearTimeout(calSlot.hideTimer);
-        calSlot.hideTimer = null;
-      }
-      if (calPulseTimer !== null) {
-        window.clearTimeout(calPulseTimer);
-        calPulseTimer = null;
-      }
-      if (calToastTimer !== null) {
-        window.clearTimeout(calToastTimer);
-        calToastTimer = null;
       }
       if (tapSlot.hideTimer !== null) {
         window.clearTimeout(tapSlot.hideTimer);

@@ -161,7 +161,6 @@ export class InputController {
         return this.mobileMode;
       }
     }
-    this.mobileTilt.calibrateNow();
     this.attachMobileMotion();
     if (this.mobileTilt.hasMotionSample()) {
       this.clearMotionProbe();
@@ -192,10 +191,6 @@ export class InputController {
   resetMobileJoystick(): void {
     this.joystickX = 0;
     this.joystickY = 0;
-  }
-
-  calibrateMobileTilt(): boolean {
-    return this.isMobile && this.mobileMode === 'motion' ? this.mobileTilt.calibrateNow() : false;
   }
 
   attachMobileMotion(): void {

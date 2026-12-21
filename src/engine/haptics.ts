@@ -101,10 +101,6 @@ export class HapticsController {
     return this.trigger(15, 2);
   }
 
-  calibrate(): boolean {
-    return this.trigger([12, 24, 12], 2, 120, 'calibrate');
-  }
-
   wallImpact(impactSpeed: number): boolean {
     if (impactSpeed <= 2.4) return false;
     const duration = Math.round(8 + Math.min(1, (impactSpeed - 2.4) / 7.0) * 12);

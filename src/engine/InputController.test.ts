@@ -67,7 +67,7 @@ afterEach(() => {
 });
 
 describe('InputController', () => {
-  it('enters motion mode on Android with sensor data, ignores pointer/joystick, and allows calibration', async () => {
+  it('enters motion mode on Android with sensor data and ignores pointer/joystick', async () => {
     vi.useFakeTimers();
     const win = installFakeWindow({ deviceMotionEvent: {} });
     const modes: MobileControlMode[] = [];
@@ -99,8 +99,6 @@ describe('InputController', () => {
     controller.sample(true, out);
     expect(out.gx).toBe(0);
     expect(out.gz).toBe(0);
-
-    expect(controller.calibrateMobileTilt()).toBe(true);
     controller.dispose();
   });
 
@@ -123,7 +121,6 @@ describe('InputController', () => {
       accelerationIncludingGravity: { x: 0, y: 0, z: -9.81 },
     });
     expect(controller.getMobileControlMode()).toBe('motion');
-    expect(controller.calibrateMobileTilt()).toBe(true);
     controller.dispose();
   });
 
@@ -138,7 +135,6 @@ describe('InputController', () => {
     const mode = await controller.requestMobilePermission();
     expect(mode).toBe('joystick');
     expect(modes).toEqual(['joystick']);
-    expect(controller.calibrateMobileTilt()).toBe(false);
     controller.dispose();
   });
 
